@@ -1,0 +1,87 @@
+name: onboarding-engine
+
+x-app: &app
+  build:
+    context: ..
+    dockerfile: infra/Dockerfile
+  environment: &app-env
+    NODE_ENV: development
+    DATABASE_URL: postgres://onboarding:onboarding@postgres:5432/onboarding
+    TEMPORAL_ADDRESS: temporal:7233
+    TEMPORAL_NAMESPACE: default
+    TEMPORAL_TASK_QUEUE: onboarding
+    ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token}
+    CLOCK_WARP_ENABLED: ${CLOCK_WARP_ENABLED:-true}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: onboarding
+      POSTGRES_PASSWORD: onboarding
+      POSTGRES_DB: onboarding
+    ports: ["5433:5432"]     # host 5433 to avoid clashing with a local Postgres
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U onboarding -d onboarding"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  temporal:
+    image: temporalio/auto-setup:1.28.1
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      DB: postgres12
+      DB_PORT: 5432
+      POSTGRES_USER: onboarding
+      POSTGRES_PWD: onboarding
+      POSTGRES_SEEDS: postgres
+    ports: ["7233:7233"]
+
+  temporal-ui:
+    image: temporalio/ui:2.39.0
+    depends_on: [temporal]
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_CORS_ORIGINS: http://localhost:5173
+    ports: ["8233:8080"]
+
+  migrate:
+    <<: *app
+    command: npm run setup -w @onboarding/db
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
+  api:
+    <<: *app
+    command: npm run start:prod -w api
+    environment:
+      <<: *app-env
+      PORT: 3000
+      WEB_ORIGIN: http://localhost:5173
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      temporal: { condition: service_started }
+    ports: ["3001:3000"]     # host 3001: 3000 is often taken locally
+
+  worker:
+    <<: *app
+    command: npm run start -w @onboarding/worker
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      temporal: { condition: service_started }
+    restart: on-failure     # Temporal may still be booting on first start
+
+  admin:
+    <<: *app
+    command: npm run dev -w web -- --host 0.0.0.0
+    environment:
+      API_URL: http://api:3000
+    depends_on: [api]
+    ports: ["5173:5173"]
+
+volumes:
+  pgdata:

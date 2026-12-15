@@ -1,5 +1,5 @@
 Alcovia Zero-Touch Onboarding Engine: Design and Implementation Plan
-Draft v1, 15 Dec 2026. Stack: TypeScript, Temporal (self-hosted via docker-compose), Postgres, Fastify, React.
+Draft v1, 15 Dec 2026. Stack: TypeScript, Temporal (self-hosted via docker-compose), Postgres, NestJS, React.
 
 1. Purpose and scope
    Build an engine that takes a student from paid or trial-granted to onboarded and engaged with no manual chasing, with an admin panel as the single place to configure, watch and intervene.
@@ -7,11 +7,11 @@ Draft v1, 15 Dec 2026. Stack: TypeScript, Temporal (self-hosted via docker-compo
 2. Decisions locked
    • Language: TypeScript everywhere (API, Temporal worker, admin UI, shared types).
    • Orchestration: Temporal, self-hosted with docker-compose (temporal, temporal-ui, postgres, worker, api, admin).
-   • API: Fastify. Admin UI: React with Vite. Validation: zod schemas shared across packages.
+   • API: NestJS. Admin UI: React with Vite. Validation: zod schemas shared across packages.
    • Database: Postgres for business data, outbox, config and read models. Temporal keeps its own persistence for workflow state.
    • Providers: SMS, WhatsApp, email and Razorpay are mocked behind interfaces. An outbox view shows what would have been sent.
    • Fast-forward: a virtual clock (real time plus an offset) used by all workflow logic, controlled from the admin panel.
-   • Repo layout: apps/api, apps/worker, apps/admin, packages/shared (types, quiet-hours and question-engine pure functions), infra/docker-compose.yml, db/migrations.
+   • Repo layout: apps/api, apps/worker, apps/web, packages/shared (types, quiet-hours and question-engine pure functions), infra/docker-compose.yml, db/migrations.
 3. Architecture summary
    • Event sources (Razorpay webhook, admin panel, parent form, student app) hit a stateless API.
    • The API verifies and dedupes the event, then calls signalWithStart on a per-student LifecycleWorkflow (workflow ID student-{studentId}).
