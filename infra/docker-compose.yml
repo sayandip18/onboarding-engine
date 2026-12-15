@@ -12,6 +12,7 @@ x-app: &app
     TEMPORAL_TASK_QUEUE: onboarding
     ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token}
     CLOCK_WARP_ENABLED: ${CLOCK_WARP_ENABLED:-true}
+    RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-dev-razorpay-secret}
 
 services:
   postgres:

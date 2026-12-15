@@ -1,12 +1,14 @@
 import { fileURLToPath } from 'node:url';
+import pg from 'pg';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { createLogger } from '@onboarding/shared/node';
 import { loadEnv } from './env.js';
-import * as activities from './activities/index.js';
+import { createActivities } from './activities/index.js';
 
 async function main() {
   const env = loadEnv();
   const log = createLogger('worker', env.LOG_LEVEL);
+  const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 10 });
 
   // Under tsx the sources are .ts; after `tsc` build they are .js. The Temporal bundler handles both.
   const ext = import.meta.url.endsWith('.ts') ? 'ts' : 'js';
@@ -20,11 +22,15 @@ async function main() {
     namespace: env.TEMPORAL_NAMESPACE,
     taskQueue: env.TEMPORAL_TASK_QUEUE,
     workflowsPath,
-    activities,
+    activities: createActivities(pool),
   });
 
   log.info({ taskQueue: env.TEMPORAL_TASK_QUEUE }, 'worker polling');
-  await worker.run();
+  try {
+    await worker.run();
+  } finally {
+    await pool.end();
+  }
 }
 
 main().catch((err) => {

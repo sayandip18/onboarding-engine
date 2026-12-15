@@ -1,0 +1,75 @@
+// Contract between the API (client) and the worker (LifecycleWorkflow). Zod-free and import-type-only
+// so the Temporal workflow bundle stays small and deterministic.
+import type { Stage, TriggerSource } from './stages.js';
+
+export const LIFECYCLE_WORKFLOW_TYPE = 'LifecycleWorkflow';
+
+/** One workflow per student; the ID is the idempotency anchor (DESIGN s4.1). */
+export function workflowIdForStudent(studentId: number): string {
+  return `student-${studentId}`;
+}
+
+export interface LifecycleInput {
+  studentId: number;
+  source: TriggerSource;
+  idempotencyKey: string;
+  /** Virtual clock offset at start, so new workflows begin with the current offset (DESIGN s4.3). */
+  clockOffsetMs: number;
+}
+
+export interface TriggeredPayload {
+  source: TriggerSource;
+  idempotencyKey: string;
+}
+
+export interface ClockChangedPayload {
+  offsetMs: number;
+}
+
+export interface ResendPayload {
+  step?: string;
+}
+
+export const SIGNALS = {
+  /** Start signal for signalWithStart. Idempotent: a second delivery does nothing. */
+  triggered: 'triggered',
+  formSubmitted: 'formSubmitted',
+  appInstalled: 'appInstalled',
+  firstLogin: 'firstLogin',
+  intakeCompleted: 'intakeCompleted',
+  pause: 'pause',
+  resume: 'resume',
+  resendStep: 'resendStep',
+  clockChanged: 'clockChanged',
+} as const;
+
+export const QUERIES = { getStage: 'getStage' } as const;
+
+export interface StageSnapshot {
+  stage: Stage | null;
+  paused: boolean;
+  clockOffsetMs: number;
+  resendCount: number;
+}
+
+/** Events that move a student forward. pause/resume/resend/clock are handled separately. */
+export const LIFECYCLE_EVENTS = ['formSubmitted', 'appInstalled', 'firstLogin', 'intakeCompleted'] as const;
+export type LifecycleEvent = (typeof LIFECYCLE_EVENTS)[number];
+
+/**
+ * Pure transition table. Returns the next stage, or null when the event does not apply in the
+ * current stage (duplicates and out-of-order events are ignored, never errors).
+ * first login is authoritative: it ends Stage 4 whether or not an install was reported (DESIGN s4.5).
+ */
+export function nextStage(stage: Stage | null, event: LifecycleEvent): Stage | null {
+  switch (event) {
+    case 'formSubmitted':
+      return stage === 'awaiting_form' ? 'awaiting_install' : null;
+    case 'appInstalled':
+      return stage === 'awaiting_install' ? 'awaiting_first_login' : null;
+    case 'firstLogin':
+      return stage === 'awaiting_install' || stage === 'awaiting_first_login' ? 'adaptive_intake' : null;
+    case 'intakeCompleted':
+      return stage === 'adaptive_intake' ? 'active' : null;
+  }
+}

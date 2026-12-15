@@ -1,5 +1,5 @@
 import { Global, Inject, Injectable, Module, type OnApplicationShutdown } from '@nestjs/common';
-import { Connection } from '@temporalio/client';
+import { Client, Connection } from '@temporalio/client';
 import pg from 'pg';
 import { createLogger, type Logger } from '@onboarding/shared/node';
 import { loadEnv, type ApiEnv } from '../env.js';
@@ -8,6 +8,7 @@ export const ENV = Symbol('ENV');
 export const LOGGER = Symbol('LOGGER');
 export const PG_POOL = Symbol('PG_POOL');
 export const TEMPORAL_CONNECTION = Symbol('TEMPORAL_CONNECTION');
+export const TEMPORAL_CLIENT = Symbol('TEMPORAL_CLIENT');
 
 @Injectable()
 class Shutdown implements OnApplicationShutdown {
@@ -30,8 +31,13 @@ class Shutdown implements OnApplicationShutdown {
       inject: [ENV],
       useFactory: (env: ApiEnv) => Connection.lazy({ address: env.TEMPORAL_ADDRESS }),
     },
+    {
+      provide: TEMPORAL_CLIENT,
+      inject: [ENV, TEMPORAL_CONNECTION],
+      useFactory: (env: ApiEnv, connection: Connection) => new Client({ connection, namespace: env.TEMPORAL_NAMESPACE }),
+    },
     Shutdown,
   ],
-  exports: [ENV, LOGGER, PG_POOL, TEMPORAL_CONNECTION],
+  exports: [ENV, LOGGER, PG_POOL, TEMPORAL_CONNECTION, TEMPORAL_CLIENT],
 })
 export class InfraModule {}
