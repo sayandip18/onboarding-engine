@@ -10,10 +10,13 @@ import {
   type StageSnapshot,
   type TriggeredPayload,
 } from '@onboarding/shared/lifecycle';
+import { newCycle, phaseOf, PHASE_MESSAGES, planNextAction, reminderPlan, STAGE_LABEL, type NextAction, type Phase, type ReminderCycle } from '@onboarding/shared/reminders';
 import type { Stage } from '@onboarding/shared';
+import type { MessageSpec, TemplateVars } from '@onboarding/shared/notify';
 import type { Activities } from '../activities/index.js';
+import { deliverMessage } from './notify.js';
 
-const { recordStage, setPaused } = proxyActivities<Activities>({
+const { recordStage, setPaused, loadConfig, raiseAttention } = proxyActivities<Activities>({
   startToCloseTimeout: '30 seconds',
   retry: { initialInterval: '1 second', maximumInterval: '30 seconds', backoffCoefficient: 2 },
 });
@@ -29,24 +32,33 @@ const resendStep = defineSignal<[ResendPayload?]>(SIGNALS.resendStep);
 const clockChanged = defineSignal<[ClockChangedPayload]>(SIGNALS.clockChanged);
 const getStage = defineQuery<StageSnapshot>(QUERIES.getStage);
 
-type QueueItem = LifecycleEvent | 'pause' | 'resume';
+type QueueItem = LifecycleEvent | 'pause' | 'resume' | 'resend';
 
 /**
- * Per-student state machine (DESIGN s3). Owns the stages and all waiting; does no I/O itself.
- * Signals only enqueue; one loop applies them in order, each transition through recordStage
- * before the workflow proceeds. Reminder loops, escalation and the monitor arrive in later phases.
+ * Per-student state machine (DESIGN s3). Owns the stages and all waiting: durable timers, the reminder loop,
+ * pause/resume and escalation. It does no I/O itself; sends, config and DB writes are activities.
+ * Signals only enqueue; a single loop applies them in order, so there are no races between handlers.
  */
 export async function LifecycleWorkflow(input: LifecycleInput): Promise<void> {
   const state = {
     stage: null as Stage | null,
+    /** The waiting/working stage underneath `escalated` / `stalled`, which events are applied against. */
+    baseStage: null as Stage | null,
     paused: false,
+    resendPending: false,
     clockOffsetMs: input.clockOffsetMs,
+    clockEpoch: 0,
     resendCount: 0,
+    phase: null as Phase | null,
+    cycle: newCycle() as ReminderCycle,
+    seq: 0,
+    nextAction: null as NextAction | null,
   };
   const queue: QueueItem[] = [];
 
   /** Virtual time: deterministic workflow Date.now() plus the clock offset (DESIGN s4.3). */
-  const virtualNow = () => new Date(Date.now() + state.clockOffsetMs).toISOString();
+  const nowMs = () => Date.now() + state.clockOffsetMs;
+  const iso = (ms: number) => new Date(ms).toISOString();
 
   // The start signal carries the same data as the input. A second delivery (duplicate trigger on a
   // running workflow) is deliberately a no-op.
@@ -57,43 +69,185 @@ export async function LifecycleWorkflow(input: LifecycleInput): Promise<void> {
   setHandler(intakeCompleted, () => void queue.push('intakeCompleted'));
   setHandler(pause, () => void queue.push('pause'));
   setHandler(resume, () => void queue.push('resume'));
-  setHandler(resendStep, () => void (state.resendCount += 1));
-  setHandler(clockChanged, (p) => void (state.clockOffsetMs = p.offsetMs));
-  setHandler(getStage, (): StageSnapshot => ({ ...state }));
+  setHandler(resendStep, () => {
+    state.resendCount += 1;
+    queue.push('resend');
+  });
+  setHandler(clockChanged, (p) => {
+    state.clockOffsetMs = p.offsetMs;
+    state.clockEpoch += 1; // wakes sleepUntil so it recomputes the remaining time
+  });
+  setHandler(getStage, (): StageSnapshot => ({
+    stage: state.stage,
+    paused: state.paused,
+    clockOffsetMs: state.clockOffsetMs,
+    resendCount: state.resendCount,
+    phase: state.phase,
+    reminders: state.cycle.reminders,
+    escalated: state.cycle.escalated,
+    nextActionAt: state.nextAction ? iso(state.nextAction.atMs) : null,
+    nextAction: state.nextAction?.action ?? null,
+  }));
 
   async function enter(stage: Stage, reason?: string) {
     await recordStage({
       studentId: input.studentId,
       stage,
-      enteredAt: virtualNow(),
+      enteredAt: iso(nowMs()),
       source: input.source,
       reason,
       triggerSource: stage === 'triggered' ? input.source : undefined,
     });
     state.stage = stage;
+    if (stage !== 'escalated' && stage !== 'stalled') state.baseStage = stage;
   }
 
-  await enter('triggered', 'onboarding started');
-  await enter('awaiting_form', 'link sent');
+  /**
+   * The one waiting helper (DESIGN s4.3): waits until a virtual time, an event arrives, or the clock is
+   * changed (then it recomputes the remaining time and keeps waiting).
+   */
+  async function sleepUntil(targetVirtualMs: number): Promise<'timer' | 'event'> {
+    for (;;) {
+      const remaining = targetVirtualMs - nowMs();
+      if (remaining <= 0) return 'timer';
+      const epoch = state.clockEpoch;
+      await condition(() => queue.length > 0 || state.clockEpoch !== epoch, remaining);
+      if (queue.length > 0) return 'event';
+    }
+  }
 
-  for (;;) {
-    await condition(() => queue.length > 0);
-    const item = queue.shift()!;
+  /** Starts a fresh reminder ladder for the stage we are now in. */
+  function startPhase() {
+    state.phase = phaseOf(state.baseStage);
+    state.cycle = newCycle();
+  }
 
+  async function send(spec: Omit<MessageSpec, 'studentId' | 'virtualNow' | 'round'>, now: number, round: number) {
+    return deliverMessage({ ...spec, studentId: input.studentId, round, virtualNow: iso(now) });
+  }
+
+  /** Carries out the planned action. Sends go through the notification engine; none run while paused. */
+  async function perform(next: NextAction) {
+    const now = nowMs();
+    const stage = state.baseStage!;
+    const phase = state.phase!;
+
+    if (next.action === 'stall') {
+      await enter('stalled', 'no response after escalation; automated sends stopped');
+      await raiseAttention({ studentId: input.studentId, reason: 'stalled', severity: 'high', detail: { waitingOn: STAGE_LABEL[stage] } });
+      return;
+    }
+
+    const round = state.seq++;
+    const stageLabel = STAGE_LABEL[stage] ?? stage;
+    const msgs = PHASE_MESSAGES[phase];
+
+    if (next.action === 'initial') {
+      const sends: Promise<unknown>[] = [
+        send({ kind: msgs.parentInitial, recipient: 'parent', variables: { stageLabel } }, now, round),
+        send({ kind: msgs.croInitial, recipient: 'cro', variables: { stageLabel } }, now, round),
+      ];
+      if (msgs.studentInitial) sends.push(send({ kind: msgs.studentInitial, recipient: 'student', variables: { stageLabel } }, now, round));
+      await Promise.all(sends);
+      state.cycle.initialSent = true;
+      state.cycle.lastSendMs = now;
+      return;
+    }
+
+    // Reminder n. The interval to the next one is measured from this actual send time.
+    const { config } = await loadConfig();
+    const n = next.number!;
+    const plan = reminderPlan(n, config, state.cycle.escalated);
+    const reminderKind = (msgs.reminder as Record<string, string>)[stage]!;
+    const vars: TemplateVars = { stageLabel, reminderNumber: n };
+    const sends: Promise<unknown>[] = [send({ kind: reminderKind, recipient: 'parent', variables: vars }, now, round)];
+    if (plan.cro) {
+      sends.push(send({ kind: plan.cro === 'fyi' ? 'cro-fyi-reminder' : 'cro-action-required', recipient: 'cro', variables: vars }, now, round));
+    }
+    await Promise.all(sends);
+    state.cycle.reminders = n;
+    state.cycle.lastSendMs = now;
+    if (state.cycle.escalated) state.cycle.postEscalationSent += 1;
+
+    if (plan.escalate) {
+      await raiseAttention({
+        studentId: input.studentId,
+        reason: 'reminders_exhausted',
+        severity: 'high',
+        detail: { waitingOn: stageLabel, reminders: n },
+      });
+      await send({ kind: 'cro-escalation', recipient: 'cro', croTarget: 'lead', variables: vars }, now, round);
+      await enter('escalated', `reminder limit reached (${n})`);
+      state.cycle.escalated = true;
+      state.cycle.escalatedAtMs = now;
+    }
+  }
+
+  /** Admin resend: restart the ladder, which sends the phase's first message again with a fresh key. */
+  async function resend() {
+    if (!state.phase) return;
+    if (state.stage === 'escalated' || state.stage === 'stalled') await enter(state.baseStage!, 'restarted by admin resend');
+    state.cycle = newCycle();
+  }
+
+  async function handle(item: QueueItem) {
     if (item === 'pause' || item === 'resume') {
       const wantPaused = item === 'pause';
       if (state.paused !== wantPaused) {
         await setPaused({ studentId: input.studentId, paused: wantPaused });
         state.paused = wantPaused;
       }
+      if (!wantPaused && state.resendPending) {
+        state.resendPending = false;
+        await resend();
+      }
+      return;
+    }
+    if (item === 'resend') {
+      if (state.paused) state.resendPending = true;
+      else await resend();
+      return;
+    }
+
+    const next = nextStage(state.baseStage ?? state.stage, item);
+    if (next === null) {
+      log.info('ignoring event that does not apply', { event: item, stage: state.stage });
+      return;
+    }
+    const previousPhase = state.phase;
+    const wasEscalated = state.cycle.escalated;
+    await enter(next, item);
+    // Moving to a new phase, or the family responding after escalation, starts a fresh ladder.
+    if (phaseOf(next) !== previousPhase || wasEscalated) startPhase();
+    else state.phase = phaseOf(next);
+  }
+
+  await enter('triggered', 'onboarding started');
+  await enter('awaiting_form', 'onboarding form requested');
+  startPhase();
+
+  for (;;) {
+    // Config (and the clock offset, which the database owns) is reloaded every iteration, so edits apply
+    // without a deploy (DESIGN s4.10).
+    const { config, clockOffsetMs } = await loadConfig();
+    if (clockOffsetMs !== state.clockOffsetMs) state.clockOffsetMs = clockOffsetMs;
+
+    if (queue.length > 0) {
+      state.nextAction = null;
+      await handle(queue.shift()!);
       continue;
     }
 
-    const next = nextStage(state.stage, item);
-    if (next === null) {
-      log.info('ignoring event that does not apply', { event: item, stage: state.stage });
+    const canAct = state.phase !== null && !state.paused && state.stage !== 'stalled';
+    state.nextAction = canAct ? planNextAction(state.cycle, config, nowMs()) : null;
+    if (!state.nextAction) {
+      await condition(() => queue.length > 0);
       continue;
     }
-    await enter(next, item);
+    const planned = state.nextAction;
+    if ((await sleepUntil(planned.atMs)) === 'timer') {
+      state.nextAction = null;
+      await perform(planned);
+    }
   }
 }

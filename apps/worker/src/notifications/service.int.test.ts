@@ -23,6 +23,7 @@ async function newStudent(): Promise<number> {
 const req = (studentId: number, channel: 'whatsapp' | 'sms' | 'email' = 'whatsapp', key = `student-${studentId}:test-message:${channel}:r0`): SendRequest => ({
   key, studentId, recipient: 'parent', channel, template: 'test-message',
   variables: { studentFirstName: 'Test', recipientRole: 'parent' }, configVersion: 1, virtualNow: new Date().toISOString(),
+  bypassQuietHours: true, // these tests are about idempotency, whatever time of day they run
 });
 
 const count = async (sql: string, args: unknown[]) => Number((await pool.query(sql, args)).rows[0].n);
@@ -114,6 +115,17 @@ describe.skipIf(!process.env.INTEGRATION)('sendOne (real Postgres, mock provider
     expect((await pool.query('SELECT status FROM notifications WHERE id=$1', [res.notificationId])).rows[0].status).toBe('dead');
     const items = await pool.query('SELECT reason, severity FROM attention_items WHERE student_id=$1', [id]);
     expect(items.rows).toEqual([{ reason: 'invalid_number', severity: 'high' }]);
+  });
+
+  it('the quiet-hours guard refuses to send at night and records why (never a silent night send)', async () => {
+    const id = await newStudent();
+    const night = new Date(Date.UTC(2026, 11, 15, 17, 0)).toISOString(); // 22:30 IST
+    const r = { ...req(id), bypassQuietHours: false, virtualNow: night };
+    expect(await sendOne(deps, r, 1)).toMatchObject({ outcome: 'failed', errorCode: 'quiet_hours' });
+    expect(await providerMsgs(r.key)).toBe(0);
+    const day = new Date(Date.UTC(2026, 11, 15, 8, 0)).toISOString(); // 13:30 IST
+    const ok = { ...req(id, 'sms'), bypassQuietHours: false, virtualNow: day };
+    expect((await sendOne(deps, ok, 1)).outcome).toBe('sent');
   });
 
   it('the sweep flags sent-but-undelivered rows once', async () => {

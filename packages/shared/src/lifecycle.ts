@@ -50,6 +50,13 @@ export interface StageSnapshot {
   paused: boolean;
   clockOffsetMs: number;
   resendCount: number;
+  phase: 'form' | 'app' | null;
+  /** Reminders sent in the current phase (after the initial message). */
+  reminders: number;
+  escalated: boolean;
+  /** Virtual time (ISO) of the next automated send or stall, if one is scheduled. */
+  nextActionAt: string | null;
+  nextAction: 'initial' | 'reminder' | 'stall' | null;
 }
 
 /** Events that move a student forward. pause/resume/resend/clock are handled separately. */

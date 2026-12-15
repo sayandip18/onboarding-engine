@@ -26,7 +26,7 @@ const provider = proxyActivities<Activities>({
  * Deterministic, so safe to call from any workflow.
  */
 export async function deliverMessage(spec: MessageSpec): Promise<DeliveryResult> {
-  const plan = await db.planDelivery({ studentId: spec.studentId, recipient: spec.recipient });
+  const plan = await db.planDelivery({ studentId: spec.studentId, recipient: spec.recipient, croTarget: spec.croTarget });
   if (plan.skip) return { delivered: false, skipped: true, channels: [] };
 
   const template = spec.template ?? spec.kind;
@@ -47,6 +47,8 @@ export async function deliverMessage(spec: MessageSpec): Promise<DeliveryResult>
             channel,
             template,
             variables,
+            croTarget: spec.croTarget,
+            bypassQuietHours: spec.bypassQuietHours,
             configVersion: plan.configVersion,
             virtualNow: spec.virtualNow,
             virtualDueAt: spec.virtualDueAt,
@@ -91,6 +93,7 @@ export async function deliverMessage(spec: MessageSpec): Promise<DeliveryResult>
       recipient: 'cro',
       round: spec.round,
       date: spec.date,
+      bypassQuietHours: spec.bypassQuietHours,
       virtualNow: spec.virtualNow,
       variables: {
         channelsTried: results.flatMap((r) => r.tried).join(', ') || 'none',

@@ -23,7 +23,7 @@ async function main() {
     namespace: env.TEMPORAL_NAMESPACE,
     taskQueue: env.TEMPORAL_TASK_QUEUE,
     workflowsPath,
-    activities: createActivities(pool),
+    activities: createActivities(pool, { publicBaseUrl: env.PUBLIC_BASE_URL }),
   });
 
   await ensureSweepSchedule(env, log);

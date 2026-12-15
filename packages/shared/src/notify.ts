@@ -62,6 +62,10 @@ export interface MessageSpec {
   round?: number;
   date?: string;
   variables?: TemplateVars;
+  /** Which CRO: the student's assigned one (default) or the escalation contact (CRO lead). */
+  croTarget?: 'assigned' | 'lead';
+  /** Skip the quiet-hours guard (admin test messages). Templates can also opt out in the database. */
+  bypassQuietHours?: boolean;
   /** Virtual time of the request (ISO), stored for admin display. */
   virtualNow: string;
   virtualDueAt?: string;
@@ -83,6 +87,8 @@ export interface SendRequest {
   channel: Channel;
   template: string;
   variables: TemplateVars;
+  croTarget?: 'assigned' | 'lead';
+  bypassQuietHours?: boolean;
   configVersion: number;
   virtualNow: string;
   virtualDueAt?: string;

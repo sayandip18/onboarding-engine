@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import {
   ConfigSchema,
+  isWithinSendWindow,
   renderTemplate,
   TemplateError,
   type Channel,
@@ -29,17 +30,30 @@ export async function loadConfig(pool: pg.Pool): Promise<{ version: number; conf
   return { version: rows[0].version, config: ConfigSchema.parse(rows[0].config) };
 }
 
+async function configForVersion(pool: pg.Pool, version: number): Promise<EngineConfig> {
+  const { rows } = await pool.query<{ config: unknown }>('SELECT config FROM config_versions WHERE version = $1', [version]);
+  return rows[0] ? ConfigSchema.parse(rows[0].config) : (await loadConfig(pool)).config;
+}
+
+type CroTarget = 'assigned' | 'lead';
+
 interface Contacts {
   firstName: string;
   parentName: string;
   croName: string;
+  assignedCroName: string;
   parent: { phone: string | null; email: string | null; preferred: Channel };
   studentPhone: string | null;
   studentEmail: string | null;
   cro: { phone: string | null; email: string | null };
 }
 
-async function loadContacts(pool: pg.Pool, studentId: number): Promise<Contacts | null> {
+async function loadContacts(
+  pool: pg.Pool,
+  studentId: number,
+  croTarget: CroTarget = 'assigned',
+  leadCroId: number | null = null,
+): Promise<Contacts | null> {
   const { rows } = await pool.query(
     `SELECT s.first_name, s.phone AS s_phone, s.email AS s_email,
             g.name AS g_name, g.phone AS g_phone, g.email AS g_email, g.preferred_channel,
@@ -52,15 +66,36 @@ async function loadContacts(pool: pg.Pool, studentId: number): Promise<Contacts 
   );
   const r = rows[0];
   if (!r) return null;
+  let cro = { name: r.c_name as string, phone: r.c_phone as string | null, email: r.c_email as string | null };
+  if (croTarget === 'lead') {
+    // The configured escalation contact, else whoever is flagged is_lead; fall back to the assigned CRO.
+    const lead = await pool.query(
+      `SELECT name, phone, email FROM cros
+        WHERE ($1::int IS NOT NULL AND id = $1) OR ($1::int IS NULL AND is_lead) ORDER BY id LIMIT 1`,
+      [leadCroId],
+    );
+    if (lead.rows[0]) cro = lead.rows[0];
+  }
   return {
     firstName: r.first_name,
     parentName: r.g_name ?? 'Parent',
-    croName: r.c_name,
+    croName: cro.name,
+    assignedCroName: r.c_name,
     parent: { phone: r.g_phone, email: r.g_email, preferred: r.preferred_channel ?? 'whatsapp' },
     studentPhone: r.s_phone,
     studentEmail: r.s_email,
-    cro: { phone: r.c_phone, email: r.c_email },
+    cro: { phone: cro.phone, email: cro.email },
   };
+}
+
+/** Latest delivery state per channel, for the CRO's action items ("channels tried, delivery status"). */
+async function contextSummary(pool: pg.Pool, studentId: number): Promise<string> {
+  const { rows } = await pool.query<{ channel: string; recipient: string; status: string }>(
+    `SELECT DISTINCT ON (recipient, channel) recipient, channel, status FROM notifications
+      WHERE student_id = $1 AND recipient IN ('parent','student') ORDER BY recipient, channel, id DESC`,
+    [studentId],
+  );
+  return rows.length ? rows.map((r) => `${r.recipient} ${r.channel}: ${r.status}`).join('; ') : 'no messages sent yet';
 }
 
 /** Phone channel order from config; a guardian's preferred phone channel goes first. */
@@ -78,14 +113,26 @@ function phoneChain(config: EngineConfig, preferred?: Channel): Channel[] {
  *  student -> [phone chain] (nothing if there is no number)
  *  cro     -> [email, then phone chain]: whichever still works
  */
-export async function planDelivery(pool: pg.Pool, studentId: number, recipient: RecipientRole): Promise<DeliveryPlan> {
-  const [{ version, config }, c] = await Promise.all([loadConfig(pool), loadContacts(pool, studentId)]);
+export async function planDelivery(
+  pool: pg.Pool,
+  studentId: number,
+  recipient: RecipientRole,
+  croTarget: CroTarget = 'assigned',
+  publicBaseUrl = 'http://localhost:5173',
+): Promise<DeliveryPlan> {
+  const { version, config } = await loadConfig(pool);
+  const c = await loadContacts(pool, studentId, croTarget, config.escalation.escalationContactCroId);
   if (!c) throw new Error(`student ${studentId} not found`);
   const baseVariables = {
     studentFirstName: c.firstName,
     parentName: c.parentName,
     croName: c.croName,
+    assignedCroName: c.assignedCroName,
     recipientRole: recipient,
+    contextSummary: await contextSummary(pool, studentId),
+    // Placeholders until Phase 4 issues real tokenised links.
+    formLink: `${publicBaseUrl}/f/<link-issued-in-phase-4>`,
+    apkLink: `${publicBaseUrl}/d/<link-issued-in-phase-4>`,
   };
 
   const chains: Channel[][] = [];
@@ -105,9 +152,7 @@ export async function planDelivery(pool: pg.Pool, studentId: number, recipient: 
   return { configVersion: version, chains, skip, baseVariables };
 }
 
-async function resolveAddress(pool: pg.Pool, studentId: number, recipient: RecipientRole, channel: Channel): Promise<string | null> {
-  const c = await loadContacts(pool, studentId);
-  if (!c) return null;
+function addressFor(c: Contacts, recipient: RecipientRole, channel: Channel): string | null {
   if (recipient === 'parent') return channel === 'email' ? c.parent.email : c.parent.phone;
   if (recipient === 'student') return channel === 'email' ? c.studentEmail : c.studentPhone;
   return channel === 'email' ? c.cro.email : c.cro.phone;
@@ -161,13 +206,21 @@ export async function sendOne(deps: Deps, req: SendRequest, temporalAttempt: num
   };
 
   // Template and address problems are data errors: permanent, no retry, move on to the next channel.
-  const tpl = await pool.query<{ subject: string | null; body: string }>(
-    'SELECT subject, body FROM templates WHERE name = $1 AND channel = $2 AND recipient = $3',
+  const tpl = await pool.query<{ subject: string | null; body: string; bypass_quiet_hours: boolean }>(
+    'SELECT subject, body, bypass_quiet_hours FROM templates WHERE name = $1 AND channel = $2 AND recipient = $3',
     [req.template, req.channel, req.recipient],
   );
   if (!tpl.rows[0]) return fail('permanent', 'no_template', `no ${req.channel} template "${req.template}" for ${req.recipient}`);
-  const to = await resolveAddress(pool, req.studentId, req.recipient, req.channel);
+  const config = await configForVersion(pool, req.configVersion);
+  const contacts = await loadContacts(pool, req.studentId, req.croTarget ?? 'assigned', config.escalation.escalationContactCroId);
+  const to = contacts ? addressFor(contacts, req.recipient, req.channel) : null;
   if (!to) return fail('permanent', 'no_address', `no ${req.channel} address for ${req.recipient}`);
+
+  // Last line of defence for the "no sends outside quiet hours" invariant (DESIGN s4.3): the workflow already
+  // schedules sends inside the window, so hitting this means a bug, which must be loud, not a silent night send.
+  if (!req.bypassQuietHours && !tpl.rows[0].bypass_quiet_hours && !isWithinSendWindow(Date.parse(req.virtualNow), config)) {
+    return fail('permanent', 'quiet_hours', `blocked: ${req.virtualNow} is outside ${config.quietStart}-${config.quietEnd} IST`);
+  }
 
   let subject: string | undefined;
   let body: string;
@@ -265,4 +318,19 @@ export async function sweepStaleDeliveries(pool: pg.Pool): Promise<number> {
     [config.deliveryWindowMinutes],
   );
   return res.rowCount ?? 0;
+}
+
+export interface RaiseAttentionInput {
+  studentId: number;
+  reason: string;
+  severity: 'low' | 'normal' | 'high';
+  detail?: Record<string, unknown>;
+}
+
+/** Idempotent: one open item per (student, reason). */
+export async function raiseAttention(pool: pg.Pool, i: RaiseAttentionInput): Promise<void> {
+  await pool.query(
+    `INSERT INTO attention_items (student_id, reason, severity, detail) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+    [i.studentId, i.reason, i.severity, JSON.stringify(i.detail ?? {})],
+  );
 }

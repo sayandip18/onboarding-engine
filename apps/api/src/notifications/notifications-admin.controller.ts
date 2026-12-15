@@ -90,7 +90,7 @@ export class NotificationsAdminController {
     const offset = await this.onboarding.currentClockOffsetMs();
     const round = idempotencyKey ? stableHash(idempotencyKey) : Math.floor(Date.now() / 1000);
     const spec: MessageSpec = {
-      studentId, recipient, kind: 'test-message', round,
+      studentId, recipient, kind: 'test-message', round, bypassQuietHours: true,
       virtualNow: new Date(Date.now() + offset).toISOString(),
     };
     const workflowId = `notify-test-${studentId}-${recipient}-${idempotencyKey ?? round}`;

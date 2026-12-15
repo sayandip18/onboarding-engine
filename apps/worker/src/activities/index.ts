@@ -3,7 +3,7 @@ import type pg from 'pg';
 import type { ChainFailure, DeliveryPlan, RecipientRole, SendRequest, SendResult, Stage, TriggerSource } from '@onboarding/shared';
 import { createMockProviders } from '../notifications/mock-provider.js';
 import type { ProviderRegistry } from '../notifications/providers.js';
-import { loadConfig, planDelivery, recordChainFailure, sendOne, sweepStaleDeliveries } from '../notifications/service.js';
+import { loadConfig, planDelivery, raiseAttention, recordChainFailure, sendOne, sweepStaleDeliveries, type RaiseAttentionInput } from '../notifications/service.js';
 
 export interface RecordStageInput {
   studentId: number;
@@ -20,7 +20,14 @@ export interface RecordStageResult {
 }
 
 /** Activities do all the I/O (DESIGN s3). Built from a pool so tests can inject their own. */
-export function createActivities(pool: pg.Pool, providers: ProviderRegistry = createMockProviders(pool)) {
+export interface ActivityOptions {
+  providers?: ProviderRegistry;
+  /** Base for links placed in messages. */
+  publicBaseUrl?: string;
+}
+
+export function createActivities(pool: pg.Pool, opts: ActivityOptions = {}) {
+  const providers = opts.providers ?? createMockProviders(pool);
   return {
     /**
      * Single transaction: append stage_history and update students.current_stage / stage_entered_at
@@ -67,13 +74,23 @@ export function createActivities(pool: pg.Pool, providers: ProviderRegistry = cr
       await pool.query('UPDATE students SET paused = $2 WHERE id = $1', [input.studentId, input.paused]);
     },
 
-    /** Config is loaded through an activity so workflows pick up edits without a deploy (DESIGN s4.10). */
+    /**
+     * Config is loaded through an activity so workflows pick up edits without a deploy (DESIGN s4.10).
+     * The virtual clock offset comes with it: the database is the source of truth, which also repairs any
+     * missed clockChanged broadcast.
+     */
     async loadConfig() {
-      return loadConfig(pool);
+      const { version, config } = await loadConfig(pool);
+      const clock = await pool.query<{ offset_ms: string }>('SELECT offset_ms FROM clock WHERE id = 1');
+      return { version, config, clockOffsetMs: Number(clock.rows[0]?.offset_ms ?? 0) };
     },
 
-    async planDelivery(input: { studentId: number; recipient: RecipientRole }): Promise<DeliveryPlan> {
-      return planDelivery(pool, input.studentId, input.recipient);
+    async planDelivery(input: { studentId: number; recipient: RecipientRole; croTarget?: 'assigned' | 'lead' }): Promise<DeliveryPlan> {
+      return planDelivery(pool, input.studentId, input.recipient, input.croTarget, opts.publicBaseUrl);
+    },
+
+    async raiseAttention(input: RaiseAttentionInput): Promise<void> {
+      await raiseAttention(pool, input);
     },
 
     /** One channel, exactly once per key. Throws on transient errors so Temporal retries. */

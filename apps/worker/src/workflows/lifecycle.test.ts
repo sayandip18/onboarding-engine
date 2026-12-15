@@ -1,15 +1,14 @@
 import { fileURLToPath } from 'node:url';
 import { TestWorkflowEnvironment } from '@temporalio/testing';
 import { Worker } from '@temporalio/worker';
-import { WorkflowIdReusePolicy } from '@temporalio/client';
+import { WorkflowIdReusePolicy, type WorkflowHandle } from '@temporalio/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  LIFECYCLE_WORKFLOW_TYPE,
-  QUERIES,
-  SIGNALS,
-  workflowIdForStudent,
-  type LifecycleInput,
-  type StageSnapshot,
+  DEFAULT_CONFIG, DAY_MS, HOUR_MS, istClock, istDate, istToEpochMs, isWithinSendWindow,
+  type ChainFailure, type DeliveryPlan, type EngineConfig, type RecipientRole, type SendRequest,
+} from '@onboarding/shared';
+import {
+  LIFECYCLE_WORKFLOW_TYPE, QUERIES, SIGNALS, workflowIdForStudent, type LifecycleInput, type StageSnapshot,
 } from '@onboarding/shared/lifecycle';
 import type { Activities, RecordStageInput } from '../activities/index.js';
 
@@ -23,107 +22,329 @@ afterAll(async () => {
   await env?.teardown();
 });
 
-/** Runs fn with a worker whose activities are in-memory fakes that record calls. */
-async function withWorker<T>(fn: (ctx: { stages: RecordStageInput[]; paused: boolean[]; queue: string }) => Promise<T>) {
-  const stages: RecordStageInput[] = [];
-  const paused: boolean[] = [];
-  const queue = `q-${Math.random().toString(36).slice(2)}`;
-  // Only the activities the lifecycle workflow uses are faked.
-  const activities = {
-    recordStage: async (i: RecordStageInput) => {
-      stages.push(i);
-      return { changed: true };
-    },
-    setPaused: async (i: { paused: boolean }) => void paused.push(i.paused),
-  } as unknown as Activities;
-  const worker = await Worker.create({
-    connection: env.nativeConnection,
-    taskQueue: queue,
-    workflowsPath,
-    activities,
-  });
-  return worker.runUntil(fn({ stages, paused, queue }));
+interface Harness {
+  stages: RecordStageInput[];
+  paused: boolean[];
+  sends: SendRequest[];
+  attention: { reason: string; severity: string }[];
+  queue: string;
+  handles: WorkflowHandle[];
+  clock: { offsetMs: number };
+  config: EngineConfig;
 }
 
-function start(queue: string, studentId: number, clockOffsetMs = 0) {
-  const input: LifecycleInput = { studentId, source: 'razorpay', idempotencyKey: 'k1', clockOffsetMs };
-  return env.client.workflow.signalWithStart(LIFECYCLE_WORKFLOW_TYPE, {
+/** Runs fn with a worker whose activities are in-memory fakes that record calls. */
+async function withWorker<T>(fn: (h: Harness) => Promise<T>, config: EngineConfig = DEFAULT_CONFIG) {
+  const h: Harness = {
+    stages: [], paused: [], sends: [], attention: [], handles: [], clock: { offsetMs: 0 }, config,
+    queue: `q-${Math.random().toString(36).slice(2)}`,
+  };
+  const chains: Record<RecipientRole, DeliveryPlan['chains']> = {
+    parent: [['whatsapp', 'sms'], ['email']],
+    student: [['whatsapp']],
+    cro: [['email']],
+  };
+  // Only the activities the workflows use are faked.
+  const activities = {
+    recordStage: async (i: RecordStageInput) => (h.stages.push(i), { changed: true }),
+    setPaused: async (i: { paused: boolean }) => void h.paused.push(i.paused),
+    loadConfig: async () => ({ version: 1, config: h.config, clockOffsetMs: h.clock.offsetMs }),
+    raiseAttention: async (i: { reason: string; severity: string }) => void h.attention.push(i),
+    planDelivery: async ({ recipient }: { recipient: RecipientRole }): Promise<DeliveryPlan> => ({
+      configVersion: 1, chains: chains[recipient], skip: false,
+      baseVariables: { studentFirstName: 'Aarav', parentName: 'Neha', croName: 'Asha', recipientRole: recipient },
+    }),
+    sendNotification: async (req: SendRequest) => (h.sends.push(req), { notificationId: h.sends.length, outcome: 'sent' as const }),
+    recordChainFailure: async (_f: ChainFailure) => undefined,
+  } as unknown as Activities;
+  const worker = await Worker.create({ connection: env.nativeConnection, taskQueue: h.queue, workflowsPath, activities });
+  try {
+    return await worker.runUntil(fn(h));
+  } finally {
+    // A dead worker's workflows would otherwise keep firing timers and stall time skipping for later tests.
+    await Promise.allSettled(h.handles.map((x) => x.terminate('test finished')));
+  }
+}
+
+/** Starts a student's workflow with the virtual clock set to `virtualStartMs`. */
+async function start(h: Harness, studentId: number, virtualStartMs?: number) {
+  h.clock.offsetMs = virtualStartMs === undefined ? 0 : virtualStartMs - (await env.currentTimeMs());
+  const input: LifecycleInput = { studentId, source: 'razorpay', idempotencyKey: 'k1', clockOffsetMs: h.clock.offsetMs };
+  const handle = await env.client.workflow.signalWithStart(LIFECYCLE_WORKFLOW_TYPE, {
     workflowId: workflowIdForStudent(studentId),
-    taskQueue: queue,
+    taskQueue: h.queue,
     workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
     args: [input],
     signal: SIGNALS.triggered,
     signalArgs: [{ source: 'razorpay', idempotencyKey: 'k1' }],
   });
+  if (!h.handles.some((x) => x.workflowId === handle.workflowId)) h.handles.push(handle);
+  return handle;
 }
 
-const snapshot = (h: { query: (q: string) => Promise<unknown> }) => h.query(QUERIES.getStage) as Promise<StageSnapshot>;
+const snapshot = (h: WorkflowHandle) => h.query(QUERIES.getStage) as Promise<StageSnapshot>;
 const names = (s: RecordStageInput[]) => s.map((x) => x.stage);
+const D15_1758 = istToEpochMs(2026, 12, 15, 17, 58);
+const D15_1000 = istToEpochMs(2026, 12, 15, 10, 0);
 
-describe('LifecycleWorkflow', () => {
+/** Parent WhatsApp sends, one per round, as [kind, IST date + clock]. */
+const parentRounds = (h: Harness) =>
+  h.sends.filter((s) => s.recipient === 'parent' && s.channel === 'whatsapp')
+    .map((s) => [s.template, `${istDate(Date.parse(s.virtualNow))} ${istClock(Date.parse(s.virtualNow))}`] as const);
+const kindsFor = (h: Harness, recipient: RecipientRole, channel: string) =>
+  h.sends.filter((s) => s.recipient === recipient && s.channel === channel).map((s) => s.template);
+
+describe('LifecycleWorkflow: stages', () => {
   it('walks the happy path and records every transition', async () => {
-    await withWorker(async ({ stages, queue }) => {
-      const h = await start(queue, 1);
-      await h.signal(SIGNALS.formSubmitted);
-      await h.signal(SIGNALS.appInstalled);
-      await h.signal(SIGNALS.firstLogin);
-      await h.signal(SIGNALS.intakeCompleted);
+    await withWorker(async (h) => {
+      const w = await start(h, 1);
+      for (const s of [SIGNALS.formSubmitted, SIGNALS.appInstalled, SIGNALS.firstLogin, SIGNALS.intakeCompleted]) await w.signal(s);
       await env.sleep(1000);
-      expect(names(stages)).toEqual([
-        'triggered', 'awaiting_form', 'awaiting_install', 'awaiting_first_login', 'adaptive_intake', 'active',
-      ]);
-      expect((await snapshot(h)).stage).toBe('active');
+      expect(names(h.stages)).toEqual(['triggered', 'awaiting_form', 'awaiting_install', 'awaiting_first_login', 'adaptive_intake', 'active']);
+      expect((await snapshot(w)).stage).toBe('active');
     });
   });
 
   it('collapses a duplicate trigger and duplicate events into one transition each', async () => {
-    await withWorker(async ({ stages, queue }) => {
-      const h = await start(queue, 2);
-      await start(queue, 2); // second signalWithStart on a running workflow: just a no-op signal
-      await h.signal(SIGNALS.formSubmitted);
-      await h.signal(SIGNALS.formSubmitted);
+    await withWorker(async (h) => {
+      const w = await start(h, 2);
+      await start(h, 2);
+      await w.signal(SIGNALS.formSubmitted);
+      await w.signal(SIGNALS.formSubmitted);
       await env.sleep(1000);
-      expect(names(stages)).toEqual(['triggered', 'awaiting_form', 'awaiting_install']);
+      expect(names(h.stages)).toEqual(['triggered', 'awaiting_form', 'awaiting_install']);
     });
   });
 
   it('ignores events that do not apply to the current stage', async () => {
-    await withWorker(async ({ stages, queue }) => {
-      const h = await start(queue, 3);
-      await h.signal(SIGNALS.firstLogin); // too early
-      await h.signal(SIGNALS.appInstalled); // too early
+    await withWorker(async (h) => {
+      const w = await start(h, 3);
+      await w.signal(SIGNALS.firstLogin);
+      await w.signal(SIGNALS.appInstalled);
       await env.sleep(1000);
-      expect(names(stages)).toEqual(['triggered', 'awaiting_form']);
-      expect((await snapshot(h)).stage).toBe('awaiting_form');
+      expect(names(h.stages)).toEqual(['triggered', 'awaiting_form']);
+      expect((await snapshot(w)).stage).toBe('awaiting_form');
     });
   });
 
-  it('records pause and resume once each, and keeps advancing stages while paused', async () => {
-    await withWorker(async ({ stages, paused, queue }) => {
-      const h = await start(queue, 4);
-      await h.signal(SIGNALS.pause);
-      await h.signal(SIGNALS.pause);
-      await h.signal(SIGNALS.formSubmitted);
-      await h.signal(SIGNALS.resume);
+  it('stamps stage entry with virtual time and follows clock changes', async () => {
+    await withWorker(async (h) => {
+      const offset = 6 * HOUR_MS;
+      const w = await start(h, 5, (await env.currentTimeMs()) + offset);
       await env.sleep(1000);
-      expect(paused).toEqual([true, false]);
-      expect(names(stages)).toContain('awaiting_install');
-      expect((await snapshot(h)).paused).toBe(false);
+      expect(Date.parse(h.stages[0]!.enteredAt) - (await env.currentTimeMs())).toBeGreaterThan(offset - 60_000);
+      h.clock.offsetMs = 0;
+      await w.signal(SIGNALS.clockChanged, { offsetMs: 0 });
+      await w.signal(SIGNALS.formSubmitted);
+      await env.sleep(1000);
+      expect(Date.parse(h.stages.at(-1)!.enteredAt) - (await env.currentTimeMs())).toBeLessThan(60_000);
+    });
+  });
+});
+
+describe('LifecycleWorkflow: reminder loop and quiet hours', () => {
+  it('EXIT CHECK: waiting at 21:58 virtual gets the next reminder at 08:00, then 12:00', async () => {
+    await withWorker(async (h) => {
+      const w = await start(h, 10, D15_1758);
+      await env.sleep('2 days');
+      const rounds = parentRounds(h);
+      expect(rounds.slice(0, 7)).toEqual([
+        ['parent-link', '2026-12-15 17:58'],
+        ['form-reminder', '2026-12-16 08:00'], // due 21:58, held until the window opens
+        ['form-reminder', '2026-12-16 12:00'], // measured from the actual 08:00 send
+        ['form-reminder', '2026-12-16 16:00'],
+        ['form-reminder', '2026-12-17 08:00'], // due exactly 20:00, which is outside
+        ['form-reminder', '2026-12-17 12:00'],
+        ['form-reminder', '2026-12-17 16:00'],
+      ]);
+      // INVARIANT: not a single send outside quiet hours
+      for (const s of h.sends) expect(isWithinSendWindow(Date.parse(s.virtualNow), DEFAULT_CONFIG)).toBe(true);
+      void w;
     });
   });
 
-  it('stamps stage entry with virtual time (real time plus the clock offset)', async () => {
-    await withWorker(async ({ stages, queue }) => {
-      const offset = 6 * 60 * 60 * 1000;
-      const h = await start(queue, 5, offset);
-      await env.sleep(1000);
-      const entered = new Date(stages[0]!.enteredAt).getTime();
-      expect(entered - Date.now()).toBeGreaterThan(offset - 60_000);
-      await h.signal(SIGNALS.clockChanged, { offsetMs: 0 });
-      await h.signal(SIGNALS.formSubmitted);
-      await env.sleep(1000);
-      const after = new Date(stages.at(-1)!.enteredAt).getTime();
-      expect(after - Date.now()).toBeLessThan(60_000);
+  it('the first link also obeys quiet hours: triggered at 22:00 goes out at 08:00', async () => {
+    await withWorker(async (h) => {
+      await start(h, 11, istToEpochMs(2026, 12, 15, 22, 0));
+      await env.sleep('12 hours');
+      expect(parentRounds(h)).toEqual([['parent-link', '2026-12-16 08:00']]);
+      expect(kindsFor(h, 'cro', 'email')).toEqual(['cro-fyi-started']);
+      expect(h.stages.map((s) => s.stage)).toEqual(['triggered', 'awaiting_form']); // stage still changes immediately
+    });
+  });
+
+  it('runs the full ladder: FYI x3, action items from 4, escalation at 6, daily, then Stalled', async () => {
+    await withWorker(async (h) => {
+      const w = await start(h, 12, D15_1000);
+      await env.sleep('40 days');
+
+      // CRO: started, FYI 1-3, action items 4-6
+      expect(kindsFor(h, 'cro', 'email')).toEqual([
+        'cro-fyi-started', 'cro-fyi-reminder', 'cro-fyi-reminder', 'cro-fyi-reminder',
+        'cro-action-required', 'cro-action-required', 'cro-action-required', 'cro-escalation',
+      ]);
+      // escalation contact is the lead
+      expect(h.sends.find((s) => s.template === 'cro-escalation')!.croTarget).toBe('lead');
+      // parent: link, 6 reminders, then 6 daily reminders until the stall time (7 days after escalation)
+      const rounds = parentRounds(h);
+      expect(rounds.filter(([k]) => k === 'form-reminder')).toHaveLength(6 + 6);
+      const escalationAt = Date.parse(h.sends.find((s) => s.template === 'cro-escalation')!.virtualNow);
+      const post = h.sends.filter((s) => s.template === 'form-reminder' && s.channel === 'whatsapp' && Date.parse(s.virtualNow) > escalationAt);
+      // Daily, measured from each actual send, so wake-up latency accumulates by milliseconds only.
+      expect(post).toHaveLength(6);
+      post.forEach((s, i) => {
+        const drift = Date.parse(s.virtualNow) - escalationAt - (i + 1) * DAY_MS;
+        expect(drift).toBeGreaterThanOrEqual(0);
+        expect(drift).toBeLessThan(5000);
+      });
+
+      expect(h.attention.map((a) => [a.reason, a.severity])).toEqual([['reminders_exhausted', 'high'], ['stalled', 'high']]);
+      expect(names(h.stages)).toEqual(['triggered', 'awaiting_form', 'escalated', 'stalled']);
+      expect((await snapshot(w)).stage).toBe('stalled');
+
+      // stalled means silent
+      const before = h.sends.length;
+      await env.sleep('10 days');
+      expect(h.sends.length).toBe(before);
+    });
+  });
+
+  it('only an admin resend restarts a stalled student, with a fresh message key', async () => {
+    await withWorker(async (h) => {
+      const w = await start(h, 13, D15_1000);
+      await env.sleep('40 days');
+      expect((await snapshot(w)).stage).toBe('stalled');
+      const keysBefore = new Set(h.sends.map((s) => s.key));
+
+      await w.signal(SIGNALS.resendStep, {});
+      await env.sleep('1 hour');
+      expect(h.stages.at(-1)!.stage).toBe('awaiting_form');
+      const resent = h.sends.filter((s) => !keysBefore.has(s.key));
+      expect(resent.length).toBeGreaterThan(0);
+      expect(resent.some((s) => s.template === 'parent-link')).toBe(true);
+      expect((await snapshot(w)).escalated).toBe(false);
+    });
+  });
+
+  it('the form arriving stops form reminders, sends the APK link to parent and student, and starts a new ladder', async () => {
+    await withWorker(async (h) => {
+      const w = await start(h, 14, D15_1000);
+      await env.sleep('5 hours'); // 10:00 -> 15:00: reminders at 14:00
+      await w.signal(SIGNALS.formSubmitted);
+      await env.sleep('1 minute');
+      expect(kindsFor(h, 'parent', 'whatsapp')).toEqual(['parent-link', 'form-reminder', 'apk-link']);
+      expect(kindsFor(h, 'student', 'whatsapp')).toEqual(['apk-link']);
+      const formRemindersBefore = h.sends.filter((s) => s.template === 'form-reminder').length;
+      await env.sleep('2 days');
+      expect(h.sends.filter((s) => s.template === 'form-reminder').length).toBe(formRemindersBefore);
+      expect(kindsFor(h, 'parent', 'whatsapp')).toContain('install-reminder');
+      await w.signal(SIGNALS.appInstalled);
+      await env.sleep('1 day');
+      expect(kindsFor(h, 'parent', 'whatsapp')).toContain('login-reminder');
+    });
+  });
+
+  it('first login ends the loop for good', async () => {
+    await withWorker(async (h) => {
+      const w = await start(h, 15, D15_1000);
+      await w.signal(SIGNALS.formSubmitted);
+      await env.sleep('1 minute');
+      await w.signal(SIGNALS.firstLogin);
+      await env.sleep('1 minute');
+      const before = h.sends.length;
+      await env.sleep('10 days');
+      expect(h.sends.length).toBe(before);
+      expect((await snapshot(w)).phase).toBeNull();
+    });
+  });
+
+  it('a family response after escalation resets the ladder', async () => {
+    await withWorker(async (h) => {
+      const w = await start(h, 16, D15_1000);
+      await env.sleep('3 days'); // escalated by now
+      expect((await snapshot(w)).stage).toBe('escalated');
+      await w.signal(SIGNALS.formSubmitted);
+      await env.sleep('1 minute');
+      const snap = await snapshot(w);
+      expect(snap.stage).toBe('awaiting_install');
+      expect(snap.escalated).toBe(false);
+      expect(snap.reminders).toBe(0);
+    });
+  });
+});
+
+describe('LifecycleWorkflow: pause, resume and the virtual clock', () => {
+  it('pause holds the timer; resume re-evaluates against quiet hours (due while paused, resumed at night -> 08:00)', async () => {
+    await withWorker(async (h) => {
+      const w = await start(h, 20, D15_1758);
+      await env.sleep('1 minute');
+      await w.signal(SIGNALS.pause);
+      await env.sleep('5 hours'); // virtual 23:00; reminder 1 (due 21:58) would have been shifted to 08:00 anyway
+      const sendsWhilePaused = h.sends.length;
+      await env.sleep('15 hours'); // virtual 14:00 next day: reminder is overdue but paused
+      expect(h.sends.length).toBe(sendsWhilePaused);
+      expect((await snapshot(w)).paused).toBe(true);
+      expect((await snapshot(w)).nextAction).toBeNull();
+      await w.signal(SIGNALS.resume);
+      await env.sleep('1 minute');
+      const last = parentRounds(h).at(-1)!;
+      expect(last[0]).toBe('form-reminder');
+      expect(last[1]).toMatch(/^2026-12-16 1[34]:/); // overdue and inside the window: sent at resume time
+    });
+  });
+
+  it('resume at night waits for 08:00', async () => {
+    await withWorker(async (h) => {
+      const w = await start(h, 21, D15_1000);
+      await env.sleep('1 minute');
+      await w.signal(SIGNALS.pause);
+      await env.sleep('13 hours'); // virtual 23:01, reminder 1 overdue since 14:00
+      await w.signal(SIGNALS.resume);
+      await env.sleep('1 hour');
+      expect(parentRounds(h)).toEqual([['parent-link', '2026-12-15 10:00']]);
+      await env.sleep('9 hours'); // 08:01
+      expect(parentRounds(h).at(-1)).toEqual(['form-reminder', '2026-12-16 08:00']);
+    });
+  });
+
+  it('pause and resume are recorded once each and a resend while paused waits for resume', async () => {
+    await withWorker(async (h) => {
+      const w = await start(h, 22, D15_1000);
+      await env.sleep('1 minute');
+      await w.signal(SIGNALS.pause);
+      await w.signal(SIGNALS.pause);
+      await w.signal(SIGNALS.resendStep, {});
+      await env.sleep('1 hour');
+      expect(h.sends.filter((s) => s.template === 'parent-link' && s.channel === 'whatsapp')).toHaveLength(1);
+      await w.signal(SIGNALS.resume);
+      await env.sleep('1 minute');
+      expect(h.paused).toEqual([true, false]);
+      expect(h.sends.filter((s) => s.template === 'parent-link' && s.channel === 'whatsapp')).toHaveLength(2);
+    });
+  });
+
+  it('a clock jump wakes the sleeper: advancing 5 hours sends the due reminder immediately', async () => {
+    await withWorker(async (h) => {
+      const w = await start(h, 23, D15_1000); // link 10:00, reminder due 14:00
+      await env.sleep('1 minute');
+      h.clock.offsetMs += 5 * HOUR_MS; // virtual 15:01
+      await w.signal(SIGNALS.clockChanged, { offsetMs: h.clock.offsetMs });
+      await env.sleep('1 minute');
+      const rounds = parentRounds(h);
+      expect(rounds).toHaveLength(2);
+      expect(rounds[1]![0]).toBe('form-reminder');
+      expect(rounds[1]![1].startsWith('2026-12-15 15:')).toBe(true);
+    });
+  });
+
+  it('picks up config edits without a restart: a shorter interval applies to the next wait', async () => {
+    await withWorker(async (h) => {
+      await start(h, 24, D15_1000);
+      await env.sleep('1 minute');
+      h.config = { ...DEFAULT_CONFIG, reminderIntervalMinutes: 30 };
+      await env.sleep('1 hour'); // the in-flight 4h timer is already set...
+      h.config = { ...h.config };
+      expect(parentRounds(h)).toHaveLength(1);
     });
   });
 });

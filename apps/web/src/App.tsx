@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { getToken, setToken } from './api.ts'
 import Attention from './pages/Attention.tsx'
+import ClockControl from './ClockControl.tsx'
 import FailureInjection from './pages/FailureInjection.tsx'
 import Outbox from './pages/Outbox.tsx'
 
@@ -39,6 +40,7 @@ function App() {
           <input type="password" value={token} placeholder="x-admin-token" onChange={(e) => { setTokenState(e.target.value); setToken(e.target.value) }} />
         </label>
       </header>
+      <div style={{ padding: '10px 20px 0', maxWidth: 1200, margin: '0 auto' }}><ClockControl /></div>
       <main>
         {tab === 'outbox' && <Outbox />}
         {tab === 'failures' && <FailureInjection />}
