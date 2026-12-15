@@ -28,13 +28,14 @@ async function withWorker<T>(fn: (ctx: { stages: RecordStageInput[]; paused: boo
   const stages: RecordStageInput[] = [];
   const paused: boolean[] = [];
   const queue = `q-${Math.random().toString(36).slice(2)}`;
-  const activities: Activities = {
-    recordStage: async (i) => {
+  // Only the activities the lifecycle workflow uses are faked.
+  const activities = {
+    recordStage: async (i: RecordStageInput) => {
       stages.push(i);
       return { changed: true };
     },
-    setPaused: async (i) => void paused.push(i.paused),
-  };
+    setPaused: async (i: { paused: boolean }) => void paused.push(i.paused),
+  } as unknown as Activities;
   const worker = await Worker.create({
     connection: env.nativeConnection,
     taskQueue: queue,

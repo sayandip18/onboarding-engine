@@ -1,6 +1,9 @@
-import { ApplicationFailure } from '@temporalio/activity';
+import { ApplicationFailure, Context } from '@temporalio/activity';
 import type pg from 'pg';
-import type { Stage, TriggerSource } from '@onboarding/shared';
+import type { ChainFailure, DeliveryPlan, RecipientRole, SendRequest, SendResult, Stage, TriggerSource } from '@onboarding/shared';
+import { createMockProviders } from '../notifications/mock-provider.js';
+import type { ProviderRegistry } from '../notifications/providers.js';
+import { loadConfig, planDelivery, recordChainFailure, sendOne, sweepStaleDeliveries } from '../notifications/service.js';
 
 export interface RecordStageInput {
   studentId: number;
@@ -17,7 +20,7 @@ export interface RecordStageResult {
 }
 
 /** Activities do all the I/O (DESIGN s3). Built from a pool so tests can inject their own. */
-export function createActivities(pool: pg.Pool) {
+export function createActivities(pool: pg.Pool, providers: ProviderRegistry = createMockProviders(pool)) {
   return {
     /**
      * Single transaction: append stage_history and update students.current_stage / stage_entered_at
@@ -62,6 +65,28 @@ export function createActivities(pool: pg.Pool) {
 
     async setPaused(input: { studentId: number; paused: boolean }): Promise<void> {
       await pool.query('UPDATE students SET paused = $2 WHERE id = $1', [input.studentId, input.paused]);
+    },
+
+    /** Config is loaded through an activity so workflows pick up edits without a deploy (DESIGN s4.10). */
+    async loadConfig() {
+      return loadConfig(pool);
+    },
+
+    async planDelivery(input: { studentId: number; recipient: RecipientRole }): Promise<DeliveryPlan> {
+      return planDelivery(pool, input.studentId, input.recipient);
+    },
+
+    /** One channel, exactly once per key. Throws on transient errors so Temporal retries. */
+    async sendNotification(req: SendRequest): Promise<SendResult> {
+      return sendOne({ pool, providers }, req, Context.current().info.attempt);
+    },
+
+    async recordChainFailure(f: ChainFailure): Promise<void> {
+      await recordChainFailure(pool, f);
+    },
+
+    async sweepStaleDeliveries(): Promise<number> {
+      return sweepStaleDeliveries(pool);
     },
   };
 }

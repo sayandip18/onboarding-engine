@@ -13,6 +13,7 @@ x-app: &app
     ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token}
     CLOCK_WARP_ENABLED: ${CLOCK_WARP_ENABLED:-true}
     RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-dev-razorpay-secret}
+    PROVIDER_WEBHOOK_SECRET: ${PROVIDER_WEBHOOK_SECRET:-dev-provider-secret}
 
 services:
   postgres:

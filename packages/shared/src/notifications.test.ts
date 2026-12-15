@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { notificationKey } from './notifications.js';
+import { notificationKey } from './notify.js';
 
 describe('notificationKey', () => {
   it('builds the documented examples', () => {

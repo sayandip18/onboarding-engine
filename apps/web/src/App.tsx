@@ -1,16 +1,23 @@
 import { useEffect, useState } from 'react'
-import './App.css'
+import { getToken, setToken } from './api.ts'
+import Attention from './pages/Attention.tsx'
+import FailureInjection from './pages/FailureInjection.tsx'
+import Outbox from './pages/Outbox.tsx'
 
+type Tab = 'outbox' | 'failures' | 'attention'
 type ApiState = 'loading' | 'ok' | 'error'
 
+const TABS: [Tab, string][] = [['outbox', 'Outbox'], ['failures', 'Failure injection'], ['attention', 'Needs attention']]
+
 function App() {
+  const [tab, setTab] = useState<Tab>('outbox')
   const [api, setApi] = useState<ApiState>('loading')
+  const [token, setTokenState] = useState(getToken())
 
   useEffect(() => {
     const controller = new AbortController()
     fetch('/api/health', { signal: controller.signal })
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(res.statusText))))
-      .then((body: { status: string }) => setApi(body.status === 'ok' ? 'ok' : 'error'))
+      .then((res) => setApi(res.ok ? 'ok' : 'error'))
       .catch((err: unknown) => {
         if (!(err instanceof DOMException && err.name === 'AbortError')) setApi('error')
       })
@@ -18,10 +25,26 @@ function App() {
   }, [])
 
   return (
-    <section id="center">
-      <h1>Onboarding Engine</h1>
-      <p>API status: {api}</p>
-    </section>
+    <>
+      <header className="top">
+        <h1>Onboarding Engine</h1>
+        <nav>
+          {TABS.map(([id, label]) => (
+            <button key={id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{label}</button>
+          ))}
+        </nav>
+        <span className="spacer" />
+        <span className="muted"><span className={`dot ${api === 'ok' ? 'ok' : api === 'error' ? 'bad' : ''}`} />API {api}</span>
+        <label>Admin token
+          <input type="password" value={token} placeholder="x-admin-token" onChange={(e) => { setTokenState(e.target.value); setToken(e.target.value) }} />
+        </label>
+      </header>
+      <main>
+        {tab === 'outbox' && <Outbox />}
+        {tab === 'failures' && <FailureInjection />}
+        {tab === 'attention' && <Attention />}
+      </main>
+    </>
   )
 }
 

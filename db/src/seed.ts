@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { z } from 'zod';
-import { DEFAULT_CONFIG } from '@onboarding/shared';
+import { DEFAULT_CONFIG, DEFAULT_TEMPLATES } from '@onboarding/shared';
 import { baseEnvShape, createLogger, parseEnv } from '@onboarding/shared/node';
 import { createPool } from './db.js';
 
@@ -49,6 +49,14 @@ export async function seed(pool: Pool, log = createLogger('seed')): Promise<void
     const { rows } = await client.query('SELECT count(*)::int AS n FROM config_versions');
     if (rows[0].n === 0) {
       await client.query(`INSERT INTO config_versions (config, created_by) VALUES ($1, 'seed')`, [JSON.stringify(DEFAULT_CONFIG)]);
+    }
+    // Templates: insert missing ones only, so edits made in the admin are never overwritten.
+    for (const t of DEFAULT_TEMPLATES) {
+      await client.query(
+        `INSERT INTO templates (name, channel, recipient, subject, body, bypass_quiet_hours)
+         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (name, channel, recipient) DO NOTHING`,
+        [t.name, t.channel, t.recipient, t.subject ?? null, t.body, t.bypassQuietHours ?? false],
+      );
     }
     await client.query('COMMIT');
     log.info('seed complete');

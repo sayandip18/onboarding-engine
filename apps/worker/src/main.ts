@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import { Client, Connection, ScheduleOverlapPolicy } from '@temporalio/client';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { createLogger } from '@onboarding/shared/node';
 import { loadEnv } from './env.js';
@@ -25,6 +26,8 @@ async function main() {
     activities: createActivities(pool),
   });
 
+  await ensureSweepSchedule(env, log);
+
   log.info({ taskQueue: env.TEMPORAL_TASK_QUEUE }, 'worker polling');
   try {
     await worker.run();
@@ -37,3 +40,22 @@ main().catch((err) => {
   console.error(err);
   process.exit(1);
 });
+
+/** Creates (once) the schedule that flags messages sent but never delivered (DESIGN s4.2). */
+async function ensureSweepSchedule(env: ReturnType<typeof loadEnv>, log: ReturnType<typeof createLogger>) {
+  const connection = await Connection.connect({ address: env.TEMPORAL_ADDRESS });
+  try {
+    const client = new Client({ connection, namespace: env.TEMPORAL_NAMESPACE });
+    await client.schedule.create({
+      scheduleId: 'sweep-stale-deliveries',
+      spec: { intervals: [{ every: '1 minute' }] },
+      policies: { overlap: ScheduleOverlapPolicy.SKIP },
+      action: { type: 'startWorkflow', workflowType: 'SweepWorkflow', taskQueue: env.TEMPORAL_TASK_QUEUE, workflowId: 'sweep-stale-deliveries-run' },
+    });
+    log.info('created sweep schedule');
+  } catch (err) {
+    if ((err as Error).name !== 'ScheduleAlreadyRunning') throw err;
+  } finally {
+    await connection.close();
+  }
+}

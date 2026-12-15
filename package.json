@@ -12,6 +12,7 @@
   },
   "devDependencies": {
     "ajv": "^8.20.0",
+    "eslint": "^10.17.0",
     "prettier": "3.9.6",
     "protobufjs": "^8.8.1",
     "turbo": "^2.11.14",

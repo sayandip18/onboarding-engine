@@ -29,38 +29,3 @@ export const ATTENTION_REASONS = [
 ] as const;
 export type AttentionReason = (typeof ATTENTION_REASONS)[number];
 
-const PART = /^[a-z0-9][a-z0-9-]*$/;
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
-
-export interface NotificationKeyParts {
-  studentId: number;
-  /** Message kind, kebab-case: parent-link, form-reminder, daily-log-nudge, ... */
-  kind: string;
-  channel?: Channel;
-  /** Reminder round, rendered as r0, r1, ... */
-  round?: number;
-  /** YYYY-MM-DD (virtual IST date) for date-scoped rules such as Stage 6. */
-  date?: string;
-  /** Distinguishes recipients when one kind goes to several (e.g. parent vs cro). */
-  recipient?: string;
-}
-
-/**
- * Deterministic outbox idempotency key (DESIGN s4.2), e.g.
- *   student-42:parent-link:email:r0
- *   student-42:daily-log-nudge:2026-12-15
- */
-export function notificationKey(p: NotificationKeyParts): string {
-  if (!Number.isInteger(p.studentId) || p.studentId <= 0) throw new Error(`invalid studentId: ${p.studentId}`);
-  if (!PART.test(p.kind)) throw new Error(`invalid kind: ${p.kind}`);
-  if (p.recipient !== undefined && !PART.test(p.recipient)) throw new Error(`invalid recipient: ${p.recipient}`);
-  if (p.date !== undefined && !DATE.test(p.date)) throw new Error(`invalid date: ${p.date}`);
-  if (p.round !== undefined && (!Number.isInteger(p.round) || p.round < 0)) throw new Error(`invalid round: ${p.round}`);
-
-  const parts = [`student-${p.studentId}`, p.kind];
-  if (p.recipient) parts.push(p.recipient);
-  if (p.channel) parts.push(p.channel);
-  if (p.round !== undefined) parts.push(`r${p.round}`);
-  if (p.date) parts.push(p.date);
-  return parts.join(':');
-}
