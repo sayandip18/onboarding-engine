@@ -71,6 +71,11 @@ export const DEFAULT_TEMPLATES: TemplateDef[] = [
     sms: 'Reminder {{reminderNumber}}: {{parentName}}, please install the Alcovia app for {{studentFirstName}}: {{apkLink}}',
     email: 'Hi {{parentName}},\n\nA reminder to install the Alcovia app for {{studentFirstName}}:\n{{apkLink}}\n',
   }),
+  ...def('install-reminder-downloaded', 'parent', {
+    subject: 'Reminder: open the Alcovia app',
+    sms: 'Reminder {{reminderNumber}}: {{parentName}}, looks like you downloaded the Alcovia app. Please open it and log in with {{studentFirstName}}. Need it again? {{apkLink}}',
+    email: 'Hi {{parentName}},\n\nLooks like you downloaded the Alcovia app. Please open it and log in with {{studentFirstName}}.\nNeed the link again?\n{{apkLink}}\n',
+  }),
   ...def('login-reminder', 'parent', {
     subject: 'Reminder: log in to the Alcovia app',
     sms: 'Reminder {{reminderNumber}}: {{studentFirstName}} has the app but has not logged in yet. Please open it and log in.',

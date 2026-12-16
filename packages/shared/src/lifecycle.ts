@@ -34,6 +34,8 @@ export const SIGNALS = {
   /** Start signal for signalWithStart. Idempotent: a second delivery does nothing. */
   triggered: 'triggered',
   formSubmitted: 'formSubmitted',
+  /** Weak signal: the app link was opened. Changes reminder copy only, never the stage (DESIGN s4.5). */
+  apkDownloaded: 'apkDownloaded',
   appInstalled: 'appInstalled',
   firstLogin: 'firstLogin',
   intakeCompleted: 'intakeCompleted',
@@ -54,10 +56,14 @@ export interface StageSnapshot {
   /** Reminders sent in the current phase (after the initial message). */
   reminders: number;
   escalated: boolean;
+  apkDownloaded: boolean;
   /** Virtual time (ISO) of the next automated send or stall, if one is scheduled. */
   nextActionAt: string | null;
   nextAction: 'initial' | 'reminder' | 'stall' | null;
 }
+
+/** Events reported by the parent form and the app; recorded in lifecycle_events and signalled once each. */
+export type FamilyEvent = 'formSubmitted' | 'apkDownloaded' | 'appInstalled' | 'firstLogin';
 
 /** Events that move a student forward. pause/resume/resend/clock are handled separately. */
 export const LIFECYCLE_EVENTS = ['formSubmitted', 'appInstalled', 'firstLogin', 'intakeCompleted'] as const;

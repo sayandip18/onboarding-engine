@@ -64,6 +64,7 @@ services:
       <<: *app-env
       PORT: 3000
       WEB_ORIGIN: http://localhost:5173
+      TRUST_PROXY_HOPS: 1     # the admin container's Vite proxy
     depends_on:
       migrate: { condition: service_completed_successfully }
       temporal: { condition: service_started }

@@ -18,7 +18,7 @@ export const STAGE_LABEL: Partial<Record<Stage, string>> = {
   awaiting_first_login: 'first login',
 };
 
-/** Which message kinds each phase sends. The kind implies the recipient. */
+/** Which message kinds each phase sends. The kind implies the recipient: it is part of the outbox key, so never share one. */
 export const PHASE_MESSAGES = {
   form: {
     parentInitial: 'parent-link',
@@ -28,7 +28,7 @@ export const PHASE_MESSAGES = {
   },
   app: {
     parentInitial: 'apk-link',
-    studentInitial: 'apk-link',
+    studentInitial: { kind: 'student-apk-link', template: 'apk-link' },
     croInitial: 'cro-fyi-apk',
     reminder: { awaiting_install: 'install-reminder', awaiting_first_login: 'login-reminder' },
   },

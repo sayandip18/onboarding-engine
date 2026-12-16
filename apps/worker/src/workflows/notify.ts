@@ -48,6 +48,8 @@ export async function deliverMessage(spec: MessageSpec): Promise<DeliveryResult>
             template,
             variables,
             croTarget: spec.croTarget,
+            round: spec.round,
+            supersedeLinks: spec.supersedeLinks,
             bypassQuietHours: spec.bypassQuietHours,
             configVersion: plan.configVersion,
             virtualNow: spec.virtualNow,

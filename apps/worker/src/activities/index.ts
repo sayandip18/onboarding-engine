@@ -28,6 +28,7 @@ export interface ActivityOptions {
 
 export function createActivities(pool: pg.Pool, opts: ActivityOptions = {}) {
   const providers = opts.providers ?? createMockProviders(pool);
+  const publicBaseUrl = opts.publicBaseUrl ?? 'http://localhost:5173';
   return {
     /**
      * Single transaction: append stage_history and update students.current_stage / stage_entered_at
@@ -86,7 +87,7 @@ export function createActivities(pool: pg.Pool, opts: ActivityOptions = {}) {
     },
 
     async planDelivery(input: { studentId: number; recipient: RecipientRole; croTarget?: 'assigned' | 'lead' }): Promise<DeliveryPlan> {
-      return planDelivery(pool, input.studentId, input.recipient, input.croTarget, opts.publicBaseUrl);
+      return planDelivery(pool, input.studentId, input.recipient, input.croTarget);
     },
 
     async raiseAttention(input: RaiseAttentionInput): Promise<void> {
@@ -95,7 +96,7 @@ export function createActivities(pool: pg.Pool, opts: ActivityOptions = {}) {
 
     /** One channel, exactly once per key. Throws on transient errors so Temporal retries. */
     async sendNotification(req: SendRequest): Promise<SendResult> {
-      return sendOne({ pool, providers }, req, Context.current().info.attempt);
+      return sendOne({ pool, providers, publicBaseUrl }, req, Context.current().info.attempt);
     },
 
     async recordChainFailure(f: ChainFailure): Promise<void> {

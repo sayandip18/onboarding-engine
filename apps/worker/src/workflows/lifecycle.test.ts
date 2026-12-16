@@ -234,6 +234,7 @@ describe('LifecycleWorkflow: reminder loop and quiet hours', () => {
       await env.sleep('1 minute');
       expect(kindsFor(h, 'parent', 'whatsapp')).toEqual(['parent-link', 'form-reminder', 'apk-link']);
       expect(kindsFor(h, 'student', 'whatsapp')).toEqual(['apk-link']);
+      expect(new Set(h.sends.map((s) => s.key)).size).toBe(h.sends.length); // a shared key would silently drop a message
       const formRemindersBefore = h.sends.filter((s) => s.template === 'form-reminder').length;
       await env.sleep('2 days');
       expect(h.sends.filter((s) => s.template === 'form-reminder').length).toBe(formRemindersBefore);
@@ -241,6 +242,36 @@ describe('LifecycleWorkflow: reminder loop and quiet hours', () => {
       await w.signal(SIGNALS.appInstalled);
       await env.sleep('1 day');
       expect(kindsFor(h, 'parent', 'whatsapp')).toContain('login-reminder');
+    });
+  });
+
+  it('a download changes the reminder copy only; first messages of a phase supersede older links, reminders do not', async () => {
+    await withWorker(async (h) => {
+      const w = await start(h, 17, D15_1000);
+      await w.signal(SIGNALS.formSubmitted);
+      await env.sleep('1 minute');
+      await w.signal(SIGNALS.apkDownloaded);
+      await env.sleep('5 hours');
+      expect((await snapshot(w)).stage).toBe('awaiting_install');
+      expect(kindsFor(h, 'parent', 'whatsapp').at(-1)).toBe('install-reminder-downloaded');
+      const superseding = h.sends.filter((s) => s.supersedeLinks).map((s) => s.template);
+      expect(new Set(superseding)).toEqual(new Set(kindsFor(h, 'parent', 'whatsapp').filter((k) => k === 'parent-link' || k === 'apk-link')));
+    });
+  });
+
+  it('installing after escalation restarts the count without sending the install link again', async () => {
+    await withWorker(async (h) => {
+      const w = await start(h, 18, D15_1000);
+      await w.signal(SIGNALS.formSubmitted);
+      await env.sleep('3 days');
+      expect((await snapshot(w)).stage).toBe('escalated');
+      const links = () => kindsFor(h, 'parent', 'whatsapp').filter((k) => k === 'apk-link').length;
+      await w.signal(SIGNALS.appInstalled);
+      await env.sleep('1 minute');
+      expect(await snapshot(w)).toMatchObject({ stage: 'awaiting_first_login', escalated: false, reminders: 0, nextAction: 'reminder' });
+      await env.sleep('1 day');
+      expect(links()).toBe(1);
+      expect(kindsFor(h, 'parent', 'whatsapp').at(-1)).toBe('login-reminder');
     });
   });
 

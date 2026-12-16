@@ -45,3 +45,14 @@ pre { white-space: pre-wrap; margin: 4px 0; background: #f4f4f7; padding: 8px; b
 .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; background: #9ca3af; margin-right: 6px; }
 .dot.ok { background: #22c55e; }
 .dot.bad { background: #ef4444; }
+/* Public pages (parent form, app simulator): phone first. */
+main.public { max-width: 460px; padding: 24px 16px; font-size: 16px; }
+.public .brand { font-weight: 700; color: var(--accent); margin-bottom: 12px; }
+.public .card { padding: 20px; }
+.public h1 { font-size: 22px; line-height: 1.25; margin: 0 0 8px; }
+.public form { display: grid; gap: 16px; margin-top: 16px; }
+.public label { font-size: 14px; color: var(--text); }
+.public label span { font-size: 13px; color: var(--muted); }
+.public label .err { color: var(--bad); margin: 0; }
+.public input, .public select, .public textarea { font: inherit; font-size: 16px; padding: 10px; width: 100%; border: 1px solid var(--border); border-radius: 6px; background: #fff; color: var(--text); }
+.public button.btn { padding: 10px 16px; }

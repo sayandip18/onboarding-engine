@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import {
   ConfigSchema,
+  extractVariables,
   isWithinSendWindow,
   renderTemplate,
   TemplateError,
@@ -13,11 +14,14 @@ import {
   type SendResult,
   NOTIFY_MAX_ATTEMPTS,
 } from '@onboarding/shared';
+import { issueLinks, LINK_VARIABLES } from './links.js';
 import { ProviderError, type ProviderRegistry } from './providers.js';
 
 export interface Deps {
   pool: pg.Pool;
   providers: ProviderRegistry;
+  /** Base for links placed in messages. */
+  publicBaseUrl: string;
 }
 
 const PHONE_CHANNELS: Channel[] = ['whatsapp', 'sms'];
@@ -88,14 +92,23 @@ async function loadContacts(
   };
 }
 
-/** Latest delivery state per channel, for the CRO's action items ("channels tried, delivery status"). */
+/** Latest delivery state per channel and whether links were opened, for the CRO's action items (DESIGN s4.4). */
 async function contextSummary(pool: pg.Pool, studentId: number): Promise<string> {
   const { rows } = await pool.query<{ channel: string; recipient: string; status: string }>(
     `SELECT DISTINCT ON (recipient, channel) recipient, channel, status FROM notifications
       WHERE student_id = $1 AND recipient IN ('parent','student') ORDER BY recipient, channel, id DESC`,
     [studentId],
   );
-  return rows.length ? rows.map((r) => `${r.recipient} ${r.channel}: ${r.status}`).join('; ') : 'no messages sent yet';
+  if (!rows.length) return 'no messages sent yet';
+  const links = await pool.query<{ purpose: string; opened: boolean }>(
+    `SELECT purpose, bool_or(opened_at IS NOT NULL) AS opened FROM onboarding_links
+      WHERE student_id = $1 AND purpose IN ('form','apk') GROUP BY purpose ORDER BY purpose DESC`,
+    [studentId],
+  );
+  return [
+    ...rows.map((r) => `${r.recipient} ${r.channel}: ${r.status}`),
+    ...links.rows.map((l) => `${l.purpose === 'form' ? 'form' : 'app'} link ${l.opened ? 'opened' : 'not opened'}`),
+  ].join('; ');
 }
 
 /** Phone channel order from config; a guardian's preferred phone channel goes first. */
@@ -118,7 +131,6 @@ export async function planDelivery(
   studentId: number,
   recipient: RecipientRole,
   croTarget: CroTarget = 'assigned',
-  publicBaseUrl = 'http://localhost:5173',
 ): Promise<DeliveryPlan> {
   const { version, config } = await loadConfig(pool);
   const c = await loadContacts(pool, studentId, croTarget, config.escalation.escalationContactCroId);
@@ -130,9 +142,6 @@ export async function planDelivery(
     assignedCroName: c.assignedCroName,
     recipientRole: recipient,
     contextSummary: await contextSummary(pool, studentId),
-    // Placeholders until Phase 4 issues real tokenised links.
-    formLink: `${publicBaseUrl}/f/<link-issued-in-phase-4>`,
-    apkLink: `${publicBaseUrl}/d/<link-issued-in-phase-4>`,
   };
 
   const chains: Channel[][] = [];
@@ -222,12 +231,15 @@ export async function sendOne(deps: Deps, req: SendRequest, temporalAttempt: num
     return fail('permanent', 'quiet_hours', `blocked: ${req.virtualNow} is outside ${config.quietStart}-${config.quietEnd} IST`);
   }
 
-  let subject: string | undefined;
-  let body: string;
+  const { subject: subjectTpl, body: bodyTpl } = tpl.rows[0];
+  const render = (links: Record<string, string>) => {
+    const vars = { ...req.variables, ...links };
+    return { body: renderTemplate(bodyTpl, vars), subject: subjectTpl ? renderTemplate(subjectTpl, vars) : undefined };
+  };
+  let masked: ReturnType<typeof render>;
   try {
-    const vars = { ...req.variables };
-    body = renderTemplate(tpl.rows[0].body, vars);
-    subject = tpl.rows[0].subject ? renderTemplate(tpl.rows[0].subject, vars) : undefined;
+    // Rendered first with masked links: this is what we store, and it validates the template before a token exists.
+    masked = render(Object.fromEntries(Object.entries(LINK_VARIABLES).map(([name, l]) => [name, `${deps.publicBaseUrl}${l.path}[secure-link]`])));
   } catch (err) {
     if (err instanceof TemplateError) return fail('permanent', 'template_error', err.message);
     throw err;
@@ -235,8 +247,18 @@ export async function sendOne(deps: Deps, req: SendRequest, temporalAttempt: num
 
   await pool.query(
     `UPDATE notifications SET status = 'sending', rendered = $2 WHERE id = $1 AND status IN ('queued','sending')`,
-    [id, JSON.stringify({ to, subject, body })],
+    [id, JSON.stringify({ to, ...masked })],
   );
+  // Tokens are created here, not in the workflow, so plaintext never enters Temporal history or our outbox row.
+  const links = await issueLinks(pool, deps.publicBaseUrl, {
+    studentId: req.studentId,
+    variables: extractVariables(`${subjectTpl ?? ''} ${bodyTpl}`),
+    round: req.round ?? 0,
+    supersede: req.supersedeLinks ?? false,
+    virtualNowMs: Date.parse(req.virtualNow),
+    expiryHours: config.linkExpiryHours,
+  });
+  const { subject, body } = render(links);
 
   try {
     const res = await providers[req.channel].send({ to, subject, body, idempotencyKey: req.key, studentId: req.studentId, recipient: req.recipient });

@@ -62,6 +62,9 @@ export class NotificationsAdminController {
     const { rows } = await this.pool.query(
       `SELECT n.id, n.idempotency_key, n.student_id, s.first_name AS student_name, n.recipient, n.channel, n.template,
               n.status, n.config_version, n.rendered, n.created_at, n.sent_at, n.virtual_sent_at, n.virtual_due_at,
+              -- Stored bodies have links masked; the mock provider's inbox is what the family would have received.
+              (SELECT m.body FROM mock_provider_messages m
+                WHERE m.channel = n.channel AND m.idempotency_key = n.idempotency_key) AS mock_inbox_body,
               COALESCE(json_agg(json_build_object(
                 'attemptNo', a.attempt_no, 'channel', a.channel, 'errorClass', a.error_class,
                 'providerMessageId', a.provider_message_id, 'response', a.response, 'at', a.created_at

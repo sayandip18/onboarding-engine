@@ -11,7 +11,7 @@ import { recordChainFailure, sendOne, sweepStaleDeliveries } from './service.js'
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL ?? 'postgres://onboarding:onboarding@localhost:5433/onboarding' });
 const providers = createMockProviders(pool);
-const deps = { pool, providers };
+const deps = { pool, providers, publicBaseUrl: 'http://app.test' };
 
 async function newStudent(): Promise<number> {
   const { rows } = await pool.query(

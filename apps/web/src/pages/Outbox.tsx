@@ -21,10 +21,17 @@ interface Notification {
   status: string
   config_version: number | null
   rendered: { to?: string; subject?: string; body?: string } | null
+  /** Mock providers only: the message as received, with working links. */
+  mock_inbox_body: string | null
   created_at: string
   sent_at: string | null
   virtual_sent_at: string | null
   attempts: Attempt[]
+}
+
+/** Makes http(s) links in a message clickable. */
+function Linked({ text }: { text: string }) {
+  return <>{text.split(/(https?:\/\/\S+)/).map((part, i) => (i % 2 ? <a key={i} href={part} target="_blank" rel="noreferrer">{part}</a> : part))}</>
 }
 
 const STATUSES = ['', 'queued', 'sending', 'sent', 'delivered', 'failed', 'dead']
@@ -90,7 +97,7 @@ export default function Outbox() {
                   <td colSpan={8}>
                     <div className="mono muted">{n.idempotency_key} · config v{n.config_version ?? '-'}</div>
                     {n.rendered?.subject && <div><b>{n.rendered.subject}</b></div>}
-                    {n.rendered?.body && <pre>{n.rendered.body}</pre>}
+                    {n.rendered?.body && <pre><Linked text={n.mock_inbox_body ?? n.rendered.body} /></pre>}
                     <table>
                       <thead><tr><th>Attempt</th><th>Channel</th><th>Result</th><th>Provider message</th><th>Detail</th><th>At</th></tr></thead>
                       <tbody>

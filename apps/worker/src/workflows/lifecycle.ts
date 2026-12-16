@@ -23,6 +23,7 @@ const { recordStage, setPaused, loadConfig, raiseAttention } = proxyActivities<A
 
 const triggered = defineSignal<[TriggeredPayload]>(SIGNALS.triggered);
 const formSubmitted = defineSignal(SIGNALS.formSubmitted);
+const apkDownloaded = defineSignal(SIGNALS.apkDownloaded);
 const appInstalled = defineSignal(SIGNALS.appInstalled);
 const firstLogin = defineSignal(SIGNALS.firstLogin);
 const intakeCompleted = defineSignal(SIGNALS.intakeCompleted);
@@ -52,6 +53,7 @@ export async function LifecycleWorkflow(input: LifecycleInput): Promise<void> {
     phase: null as Phase | null,
     cycle: newCycle() as ReminderCycle,
     seq: 0,
+    apkDownloaded: false,
     nextAction: null as NextAction | null,
   };
   const queue: QueueItem[] = [];
@@ -64,6 +66,7 @@ export async function LifecycleWorkflow(input: LifecycleInput): Promise<void> {
   // running workflow) is deliberately a no-op.
   setHandler(triggered, (p) => log.info('trigger signal received', { source: p.source, key: p.idempotencyKey }));
   setHandler(formSubmitted, () => void queue.push('formSubmitted'));
+  setHandler(apkDownloaded, () => void (state.apkDownloaded = true)); // copy only: no stage change, no wake-up
   setHandler(appInstalled, () => void queue.push('appInstalled'));
   setHandler(firstLogin, () => void queue.push('firstLogin'));
   setHandler(intakeCompleted, () => void queue.push('intakeCompleted'));
@@ -85,6 +88,7 @@ export async function LifecycleWorkflow(input: LifecycleInput): Promise<void> {
     phase: state.phase,
     reminders: state.cycle.reminders,
     escalated: state.cycle.escalated,
+    apkDownloaded: state.apkDownloaded,
     nextActionAt: state.nextAction ? iso(state.nextAction.atMs) : null,
     nextAction: state.nextAction?.action ?? null,
   }));
@@ -144,10 +148,10 @@ export async function LifecycleWorkflow(input: LifecycleInput): Promise<void> {
 
     if (next.action === 'initial') {
       const sends: Promise<unknown>[] = [
-        send({ kind: msgs.parentInitial, recipient: 'parent', variables: { stageLabel } }, now, round),
+        send({ kind: msgs.parentInitial, recipient: 'parent', supersedeLinks: true, variables: { stageLabel } }, now, round),
         send({ kind: msgs.croInitial, recipient: 'cro', variables: { stageLabel } }, now, round),
       ];
-      if (msgs.studentInitial) sends.push(send({ kind: msgs.studentInitial, recipient: 'student', variables: { stageLabel } }, now, round));
+      if (msgs.studentInitial) sends.push(send({ ...msgs.studentInitial, recipient: 'student', supersedeLinks: true, variables: { stageLabel } }, now, round));
       await Promise.all(sends);
       state.cycle.initialSent = true;
       state.cycle.lastSendMs = now;
@@ -158,7 +162,8 @@ export async function LifecycleWorkflow(input: LifecycleInput): Promise<void> {
     const { config } = await loadConfig();
     const n = next.number!;
     const plan = reminderPlan(n, config, state.cycle.escalated);
-    const reminderKind = (msgs.reminder as Record<string, string>)[stage]!;
+    let reminderKind = (msgs.reminder as Record<string, string>)[stage]!;
+    if (reminderKind === 'install-reminder' && state.apkDownloaded) reminderKind = 'install-reminder-downloaded';
     const vars: TemplateVars = { stageLabel, reminderNumber: n };
     const sends: Promise<unknown>[] = [send({ kind: reminderKind, recipient: 'parent', variables: vars }, now, round)];
     if (plan.cro) {
@@ -218,8 +223,11 @@ export async function LifecycleWorkflow(input: LifecycleInput): Promise<void> {
     const wasEscalated = state.cycle.escalated;
     await enter(next, item);
     // Moving to a new phase, or the family responding after escalation, starts a fresh ladder.
-    if (phaseOf(next) !== previousPhase || wasEscalated) startPhase();
-    else state.phase = phaseOf(next);
+    if (phaseOf(next) !== previousPhase) startPhase();
+    else if (wasEscalated) {
+      // Same phase (installed after escalation): restart the count, but do not send the install link again.
+      state.cycle = { ...newCycle(), initialSent: true, lastSendMs: nowMs() };
+    }
   }
 
   await enter('triggered', 'onboarding started');

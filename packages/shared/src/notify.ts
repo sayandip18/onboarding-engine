@@ -64,6 +64,8 @@ export interface MessageSpec {
   variables?: TemplateVars;
   /** Which CRO: the student's assigned one (default) or the escalation contact (CRO lead). */
   croTarget?: 'assigned' | 'lead';
+  /** Links issued in earlier rounds stop working once this message goes out (admin resend, DESIGN s4.6). */
+  supersedeLinks?: boolean;
   /** Skip the quiet-hours guard (admin test messages). Templates can also opt out in the database. */
   bypassQuietHours?: boolean;
   /** Virtual time of the request (ISO), stored for admin display. */
@@ -88,6 +90,8 @@ export interface SendRequest {
   template: string;
   variables: TemplateVars;
   croTarget?: 'assigned' | 'lead';
+  round?: number;
+  supersedeLinks?: boolean;
   bypassQuietHours?: boolean;
   configVersion: number;
   virtualNow: string;

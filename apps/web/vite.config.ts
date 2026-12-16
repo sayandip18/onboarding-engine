@@ -15,6 +15,14 @@ export default defineConfig({
       '/api': {
         target: process.env.API_URL ?? 'http://localhost:3000',
         changeOrigin: true,
+        xfwd: true, // the API rate limits by client IP
+      },
+      // Tracked app link: short public URL, served by the API.
+      '^/d/': {
+        target: process.env.API_URL ?? 'http://localhost:3000',
+        changeOrigin: true,
+        xfwd: true,
+        rewrite: (path) => `/api${path}`,
       },
     },
   },

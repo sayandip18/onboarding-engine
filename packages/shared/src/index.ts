@@ -8,3 +8,4 @@ export * from './render.js';
 export * from './templates.js';
 export * from './time.js';
 export * from './reminders.js';
+export * from './forms.js';
