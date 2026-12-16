@@ -55,7 +55,8 @@ export class OnboardingService {
       await this.client.workflow.signalWithStart(LIFECYCLE_WORKFLOW_TYPE, {
         workflowId,
         taskQueue: this.env.TEMPORAL_TASK_QUEUE,
-        workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+        // Running or completed: never a second run. Only one a person terminated (demo reset) may start again.
+        workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
         args: [input],
         signal: SIGNALS.triggered,
         signalArgs: [payload],

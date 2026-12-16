@@ -1,6 +1,8 @@
 import { ApplicationFailure, Context } from '@temporalio/activity';
+import type { Client } from '@temporalio/client';
 import type pg from 'pg';
 import type { ChainFailure, DeliveryPlan, RecipientRole, SendRequest, SendResult, Stage, TriggerSource } from '@onboarding/shared';
+import { reconcileStages, sweepStuckStudents } from '../reconcile.js';
 import { createMockProviders } from '../notifications/mock-provider.js';
 import type { ProviderRegistry } from '../notifications/providers.js';
 import { loadConfig, planDelivery, raiseAttention, recordChainFailure, sendOne, sweepStaleDeliveries, type RaiseAttentionInput } from '../notifications/service.js';
@@ -24,6 +26,8 @@ export interface ActivityOptions {
   providers?: ProviderRegistry;
   /** Base for links placed in messages. */
   publicBaseUrl?: string;
+  /** Needed by the reconciler only. */
+  client?: Client;
 }
 
 export function createActivities(pool: pg.Pool, opts: ActivityOptions = {}) {
@@ -118,6 +122,15 @@ export function createActivities(pool: pg.Pool, opts: ActivityOptions = {}) {
 
     async recordChainFailure(f: ChainFailure): Promise<void> {
       await recordChainFailure(pool, f);
+    },
+
+    async sweepStuckStudents(): Promise<number> {
+      return sweepStuckStudents(pool);
+    },
+
+    async reconcileStages(): Promise<number> {
+      if (!opts.client) throw ApplicationFailure.nonRetryable('reconcileStages needs a Temporal client');
+      return reconcileStages(pool, opts.client);
     },
 
     async sweepStaleDeliveries(): Promise<number> {

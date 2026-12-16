@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ParentFormSchema } from './forms.js';
+import { ContactsSchema, ParentFormSchema } from './forms.js';
 
 const ok = { school: 'DPS Pune', grade: '9' };
 
@@ -17,5 +17,18 @@ describe('ParentFormSchema', () => {
     for (const bad of [{ ...ok, studentPhone: '12345' }, { ...ok, grade: '13' }, { ...ok, grade: '' }, { grade: 9 }, {}]) {
       expect(ParentFormSchema.safeParse(bad).success).toBe(false);
     }
+  });
+});
+
+describe('ContactsSchema', () => {
+  const contacts = { studentPhone: '', parentName: 'Neha', parentPhone: '98222 00001', parentEmail: '', preferredChannel: 'whatsapp' };
+  it('normalises numbers and stores blanks as null', () => {
+    expect(ContactsSchema.parse(contacts)).toEqual({ ...contacts, studentPhone: null, parentPhone: '+919822200001', parentEmail: null });
+  });
+  it('insists on some way to reach the parent', () => {
+    const r = ContactsSchema.safeParse({ ...contacts, parentPhone: ' ' });
+    expect(r.error?.issues.map((i) => i.message)).toEqual(['the parent needs a phone number or an email']);
+    expect(ContactsSchema.safeParse({ ...contacts, parentPhone: '12' }).success).toBe(false);
+    expect(ContactsSchema.safeParse({ ...contacts, parentEmail: 'nope' }).success).toBe(false);
   });
 });

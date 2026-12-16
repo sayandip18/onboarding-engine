@@ -52,6 +52,12 @@ export function canTransition(from: NotificationStatus, to: NotificationStatus):
 
 export type TemplateVars = Record<string, string | number>;
 
+/** Rounds of admin retries start here, far above any workflow's own counter, so their keys never collide. */
+export const RETRY_ROUND_BASE = 1_000_000;
+
+/** What a message was about, kept with its outbox row so an admin can send it again. */
+export type MessageOrigin = Pick<MessageSpec, 'kind' | 'template' | 'variables' | 'croTarget' | 'round' | 'linkRound' | 'date'>;
+
 /** What a workflow asks the delivery engine to send. */
 export interface MessageSpec {
   studentId: number;
@@ -64,6 +70,10 @@ export interface MessageSpec {
   variables?: TemplateVars;
   /** Which CRO: the student's assigned one (default) or the escalation contact (CRO lead). */
   croTarget?: 'assigned' | 'lead';
+  /** Round recorded on links when it differs from `round` (retries), so a later resend still replaces them. */
+  linkRound?: number;
+  /** Use only the route that includes this channel (retries). */
+  onlyChannel?: Channel;
   /** Links issued in earlier rounds stop working once this message goes out (admin resend, DESIGN s4.6). */
   supersedeLinks?: boolean;
   /** Skip the quiet-hours guard (admin test messages). Templates can also opt out in the database. */
@@ -91,6 +101,7 @@ export interface SendRequest {
   variables: TemplateVars;
   croTarget?: 'assigned' | 'lead';
   round?: number;
+  origin?: MessageOrigin;
   supersedeLinks?: boolean;
   bypassQuietHours?: boolean;
   configVersion: number;

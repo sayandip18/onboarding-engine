@@ -11,15 +11,14 @@ const HHMM = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'expected HH:MM (24h)
 export const ConfigSchema = z
   .object({
     reminderIntervalMinutes: z.number().int().min(15, 'interval must be at least 15 minutes'),
-    maxReminders: z.number().int().min(1).max(50),
     quietStart: HHMM,
     quietEnd: HHMM,
     timezone: z.literal('Asia/Kolkata'),
     escalation: z.object({
       /** From this reminder number the CRO message becomes an action item ("call the parent"). */
       croActionAtReminder: z.number().int().min(1),
-      /** At this reminder: high-severity attention item and the escalation contact is notified. */
-      highSeverityAtReminder: z.number().int().min(1),
+      /** The reminder limit: at this one a high-severity item is raised and the escalation contact is notified. */
+      highSeverityAtReminder: z.number().int().min(1).max(50),
       /** Parent cadence after the ladder is exhausted. */
       postEscalationIntervalHours: z.number().int().min(1),
       postEscalationDays: z.number().int().min(0),
@@ -51,13 +50,6 @@ export const ConfigSchema = z
         message: 'must be >= croActionAtReminder',
       });
     }
-    if (c.escalation.highSeverityAtReminder > c.maxReminders) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['escalation', 'highSeverityAtReminder'],
-        message: 'must be <= maxReminders',
-      });
-    }
     const inWindow = (t: string) => t >= c.quietStart && t < c.quietEnd;
     for (const key of ['studentNudgeTime', 'parentNudgeTime'] as const) {
       if (!inWindow(c.dailyLog[key])) {
@@ -75,7 +67,6 @@ export type EngineConfig = z.infer<typeof ConfigSchema>;
 /** v1 defaults from DESIGN s4.4. Student nudge is 19:00 because 20:00 is outside [08:00, 20:00). */
 export const DEFAULT_CONFIG: EngineConfig = ConfigSchema.parse({
   reminderIntervalMinutes: 240,
-  maxReminders: 6,
   quietStart: '08:00',
   quietEnd: '20:00',
   timezone: 'Asia/Kolkata',

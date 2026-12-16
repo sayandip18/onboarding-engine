@@ -9,6 +9,6 @@ import { OnboardingService } from './onboarding.service.js';
 @Module({
   controllers: [WebhooksController, SessionEventsController, AdminController],
   providers: [OnboardingService, WebhooksService, AdminGuard],
-  exports: [OnboardingService],
+  exports: [OnboardingService, WebhooksService],
 })
 export class OnboardingModule {}

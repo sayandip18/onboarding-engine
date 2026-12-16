@@ -184,10 +184,10 @@ export async function sendOne(deps: Deps, req: SendRequest, temporalAttempt: num
   const { pool, providers } = deps;
 
   const inserted = await pool.query<Row>(
-    `INSERT INTO notifications (idempotency_key, student_id, recipient, channel, template, status, config_version, virtual_due_at)
-     VALUES ($1,$2,$3,$4,$5,'queued',$6,$7)
+    `INSERT INTO notifications (idempotency_key, student_id, recipient, channel, template, status, config_version, virtual_due_at, origin)
+     VALUES ($1,$2,$3,$4,$5,'queued',$6,$7,$8)
      ON CONFLICT (idempotency_key) DO NOTHING RETURNING id, status`,
-    [req.key, req.studentId, req.recipient, req.channel, req.template, req.configVersion, req.virtualDueAt ?? null],
+    [req.key, req.studentId, req.recipient, req.channel, req.template, req.configVersion, req.virtualDueAt ?? null, req.origin ? JSON.stringify(req.origin) : null],
   );
   let row = inserted.rows[0];
   if (!row) {
@@ -336,6 +336,8 @@ export async function sweepStaleDeliveries(pool: pg.Pool): Promise<number> {
             jsonb_build_object('channel', n.channel, 'template', n.template, 'sentAt', n.sent_at), n.id
        FROM notifications n
       WHERE n.status = 'sent' AND n.sent_at < now() - make_interval(mins => $1)
+        -- once per message: an item an admin has resolved must not come back a minute later
+        AND NOT EXISTS (SELECT 1 FROM attention_items i WHERE i.notification_id = n.id AND i.reason = 'delivery_timeout')
      ON CONFLICT DO NOTHING`,
     [config.deliveryWindowMinutes],
   );

@@ -44,8 +44,9 @@ export async function EngagementMonitor(input: EngagementMonitorInput): Promise<
   }
 
   for (;;) {
+    const before = clockEpoch;
     const loaded = await loadConfig();
-    offsetMs = loaded.clockOffsetMs;
+    if (clockEpoch === before) offsetMs = loaded.clockOffsetMs; // else a newer offset arrived while this one was loading
     const now = Date.now() + offsetMs;
     if (state.lastCheckMs > now) state.lastCheckMs = now; // the virtual clock was turned back
 

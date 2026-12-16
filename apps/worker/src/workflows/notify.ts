@@ -3,6 +3,7 @@ import {
   NOTIFY_MAX_ATTEMPTS,
   notificationKey,
   type DeliveryResult,
+  type MessageOrigin,
   type MessageSpec,
   type SendResult,
 } from '@onboarding/shared/notify';
@@ -13,6 +14,9 @@ const db = proxyActivities<Activities>({
   startToCloseTimeout: '30 seconds',
   retry: { initialInterval: '1 second', maximumInterval: '30 seconds', backoffCoefficient: 2 },
 });
+
+/** Asks every student's workflow for its stage, so it needs longer. The schedule runs again anyway: no long retries. */
+const reconcile = proxyActivities<Activities>({ startToCloseTimeout: '4 minutes', retry: { maximumAttempts: 2 } });
 
 /** Provider calls: transient failures retry with exponential backoff, at most 5 attempts (DESIGN s4.2). */
 const provider = proxyActivities<Activities>({
@@ -29,11 +33,14 @@ export async function deliverMessage(spec: MessageSpec): Promise<DeliveryResult>
   const plan = await db.planDelivery({ studentId: spec.studentId, recipient: spec.recipient, croTarget: spec.croTarget });
   if (plan.skip) return { delivered: false, skipped: true, channels: [] };
 
+  const chains = spec.onlyChannel ? plan.chains.filter((c) => c.includes(spec.onlyChannel!)) : plan.chains;
+  const { kind, variables: ownVariables, croTarget, round, linkRound, date } = spec;
+  const origin: MessageOrigin = { kind, template: spec.template, variables: ownVariables, croTarget, round, linkRound, date };
   const template = spec.template ?? spec.kind;
   const variables = { ...plan.baseVariables, ...spec.variables };
 
   const results = await Promise.all(
-    plan.chains.map(async (chain) => {
+    chains.map(async (chain) => {
       const tried: Channel[] = [];
       let last: SendResult | undefined;
       for (const channel of chain) {
@@ -48,7 +55,8 @@ export async function deliverMessage(spec: MessageSpec): Promise<DeliveryResult>
             template,
             variables,
             croTarget: spec.croTarget,
-            round: spec.round,
+            round: spec.linkRound ?? spec.round,
+            origin,
             supersedeLinks: spec.supersedeLinks,
             bypassQuietHours: spec.bypassQuietHours,
             configVersion: plan.configVersion,
@@ -78,7 +86,7 @@ export async function deliverMessage(spec: MessageSpec): Promise<DeliveryResult>
       anyDelivered,
     });
   }
-  if (plan.chains.length === 0) {
+  if (chains.length === 0) {
     await db.recordChainFailure({
       studentId: spec.studentId, recipient: spec.recipient, kind: spec.kind,
       channelsTried: [], errorCode: 'no_contact', anyDelivered: false,
@@ -119,4 +127,10 @@ export async function NotifyWorkflow(spec: MessageSpec): Promise<DeliveryResult>
 /** Run on a schedule: raises attention items for messages that were sent but never delivered. */
 export async function SweepWorkflow(): Promise<number> {
   return db.sweepStaleDeliveries();
+}
+
+/** Run on a schedule: stuck students, and drift between the database and the workflows (DESIGN s4.7). */
+export async function ReconcileWorkflow(): Promise<void> {
+  await db.sweepStuckStudents();
+  await reconcile.reconcileStages();
 }

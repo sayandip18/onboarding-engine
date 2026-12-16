@@ -22,6 +22,8 @@ interface Harness {
   offsetMs: number;
   config: EngineConfig;
   monitor: WorkflowHandle;
+  /** Runs once, inside the next loadConfig, after it has read the clock. */
+  duringLoad?: () => Promise<void>;
   /** Moves the virtual clock, as the admin's clock control does. */
   jump: (ms: number) => Promise<void>;
 }
@@ -32,7 +34,13 @@ async function withMonitor(fn: (h: Harness) => Promise<void>) {
   const activeSince = istToEpochMs(2026, 12, 15, 11);
   const h = { sends: [], attention: [], logs: [], paused: false, config: DEFAULT_CONFIG, offsetMs: activeSince - (await env.currentTimeMs()) } as unknown as Harness;
   const activities = {
-    loadConfig: async () => ({ version: 1, config: h.config, clockOffsetMs: h.offsetMs }),
+    loadConfig: async () => {
+      const read = { version: 1, config: h.config, clockOffsetMs: h.offsetMs };
+      const hook = h.duringLoad;
+      h.duringLoad = undefined;
+      await hook?.();
+      return read;
+    },
     loadEngagement: async ({ today }: { today: string }) => ({
       paused: h.paused, lastLogDate: h.logs.filter((d) => d <= today).sort().at(-1) ?? null, lastLoginDate: '2026-12-15',
     }),
@@ -115,6 +123,19 @@ describe('EngagementMonitor: daily log rule', () => {
       await h.jump(-4 * DAY_MS); // clock reset: the monitor must not wait four days to catch up
       const snap = (await h.monitor.query('getMonitor')) as MonitorSnapshot;
       expect(istDate(Date.parse(snap.nextCheckAt!))).toBe('2026-12-15');
+    });
+  });
+
+  it('a clock change that lands while config is loading is not lost', async () => {
+    await withMonitor(async (h) => {
+      await env.sleep('1 minute');
+      h.duringLoad = async () => {
+        h.offsetMs += 46 * 60 * 60_000; // a second change: 12:00 on the 15th -> 10:00 on the 17th
+        await h.monitor.signal(SIGNALS.clockChanged, { offsetMs: h.offsetMs });
+      };
+      await h.jump(60 * 60_000); // nothing is due at 12:00, so nothing else would make it look again
+      await env.sleep('1 minute');
+      expect(timeline(h).map((x) => x.slice(0, 2))).toEqual([['daily-log-parent', 17]]);
     });
   });
 

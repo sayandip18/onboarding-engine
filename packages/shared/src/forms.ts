@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ChannelSchema } from './notifications.js';
 
 /** Normalises Indian mobile numbers to +91XXXXXXXXXX. */
 const IndianMobile = z
@@ -18,3 +19,16 @@ export const ParentFormSchema = z.object({
   goals: z.preprocess(blankToUndefined, z.string().trim().max(1000).optional()),
 });
 export type ParentForm = z.infer<typeof ParentFormSchema>;
+
+const blankToNull = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? null : v);
+
+/** Contact details as edited by an admin. Blank means "none". */
+export const ContactsSchema = z
+  .object({
+    studentPhone: z.preprocess(blankToNull, IndianMobile.nullable()),
+    parentName: z.string().trim().min(1, 'enter the parent name').max(120),
+    parentPhone: z.preprocess(blankToNull, IndianMobile.nullable()),
+    parentEmail: z.preprocess(blankToNull, z.email('enter a valid email').nullable()),
+    preferredChannel: ChannelSchema,
+  })
+  .refine((c) => c.parentPhone || c.parentEmail, { path: ['parentPhone'], message: 'the parent needs a phone number or an email' });

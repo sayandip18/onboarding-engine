@@ -250,7 +250,7 @@ export async function LifecycleWorkflow(input: LifecycleInput & { state?: Lifecy
     if (next === 'active') {
       await startChild(EngagementMonitor, {
         workflowId: monitorWorkflowIdForStudent(input.studentId),
-        workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+        workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
         parentClosePolicy: ParentClosePolicy.ABANDON,
         args: [{ studentId: input.studentId, activeSince: iso(nowMs()) }],
       });
@@ -278,8 +278,10 @@ export async function LifecycleWorkflow(input: LifecycleInput & { state?: Lifecy
   for (;;) {
     // Config (and the clock offset, which the database owns) is reloaded every iteration, so edits apply
     // without a deploy (DESIGN s4.10).
+    const epochBeforeLoad = state.clockEpoch;
     const { config, clockOffsetMs } = await loadConfig();
-    if (clockOffsetMs !== state.clockOffsetMs) state.clockOffsetMs = clockOffsetMs;
+    // Unless the clock was changed while this was loading: the signal's offset is the newer one.
+    if (state.clockEpoch === epochBeforeLoad) state.clockOffsetMs = clockOffsetMs;
 
     if (queue.length > 0) {
       state.nextAction = null;

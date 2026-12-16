@@ -137,17 +137,4 @@ export class NotificationsAdminController {
     const res = await this.pool.query('UPDATE failure_injection SET active = false WHERE active');
     return { cleared: res.rowCount };
   }
-
-  @Get('attention-items')
-  async attention(@Query('open') open?: string) {
-    const onlyOpen = open !== 'false';
-    const { rows } = await this.pool.query(
-      `SELECT i.id, i.student_id, s.first_name AS student_name, i.reason, i.severity, i.detail, i.notification_id, i.created_at, i.resolved_at
-         FROM attention_items i JOIN students s ON s.id = i.student_id
-        WHERE ($1::boolean = false OR i.resolved_at IS NULL)
-        ORDER BY i.id DESC LIMIT 200`,
-      [onlyOpen],
-    );
-    return { items: rows };
-  }
 }
