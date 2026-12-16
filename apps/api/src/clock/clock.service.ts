@@ -2,7 +2,7 @@ import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import type { Client } from '@temporalio/client';
 import type pg from 'pg';
 import { istClock, istDate, nextOccurrenceOfIstTime, HOUR_MS } from '@onboarding/shared';
-import { SIGNALS, workflowIdForStudent } from '@onboarding/shared/lifecycle';
+import { monitorWorkflowIdForStudent, SIGNALS, workflowIdForStudent } from '@onboarding/shared/lifecycle';
 import type { Logger } from '@onboarding/shared/node';
 import { ENV, LOGGER, PG_POOL, TEMPORAL_CLIENT } from '../infra/infra.module.js';
 import type { ApiEnv } from '../env.js';
@@ -67,18 +67,17 @@ export class ClockService {
     return this.get();
   }
 
-  /** Signals every student's workflow. Workflows also re-read the offset from the DB each loop, so a miss self-heals. */
+  /** Signals every student's workflow, and the engagement monitor of Active ones. Workflows also re-read the offset from the DB each loop, so a miss self-heals. */
   private async broadcast(offsetMs: number): Promise<void> {
-    const { rows } = await this.pool.query<{ id: number }>('SELECT id FROM students WHERE current_stage IS NOT NULL');
+    const { rows } = await this.pool.query<{ id: number; current_stage: string }>('SELECT id, current_stage FROM students WHERE current_stage IS NOT NULL');
+    const workflowIds = rows.flatMap((r) => [workflowIdForStudent(r.id), ...(r.current_stage === 'active' ? [monitorWorkflowIdForStudent(r.id)] : [])]);
     let failed = 0;
-    for (let i = 0; i < rows.length; i += 25) {
+    for (let i = 0; i < workflowIds.length; i += 25) {
       const results = await Promise.allSettled(
-        rows.slice(i, i + 25).map((r) =>
-          this.client.workflow.getHandle(workflowIdForStudent(r.id)).signal(SIGNALS.clockChanged, { offsetMs }),
-        ),
+        workflowIds.slice(i, i + 25).map((id) => this.client.workflow.getHandle(id).signal(SIGNALS.clockChanged, { offsetMs })),
       );
       failed += results.filter((r) => r.status === 'rejected').length;
     }
-    this.log.info({ offsetMs, workflows: rows.length, failed }, 'clock changed; broadcast sent');
+    this.log.info({ offsetMs, workflows: workflowIds.length, failed }, 'clock changed; broadcast sent');
   }
 }

@@ -23,6 +23,9 @@ async function main() {
     namespace: env.TEMPORAL_NAMESPACE,
     taskQueue: env.TEMPORAL_TASK_QUEUE,
     workflowsPath,
+    // Workflow code shares one JS thread. After a restart or a clock jump every student wakes at once; with the
+    // default of 40 at a time they all overrun the 10s task timeout together, are discarded and start over.
+    maxConcurrentWorkflowTaskExecutions: 8,
     activities: createActivities(pool, { publicBaseUrl: env.PUBLIC_BASE_URL }),
   });
 

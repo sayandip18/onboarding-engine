@@ -206,6 +206,10 @@ describe('LifecycleWorkflow: reminder loop and quiet hours', () => {
       expect(names(h.stages)).toEqual(['triggered', 'awaiting_form', 'escalated', 'stalled']);
       expect((await snapshot(w)).stage).toBe('stalled');
 
+      // it continued as new along the way, and the ladder above shows nothing was lost or repeated
+      expect((await w.describe()).historyLength).toBeLessThan(150);
+      expect(new Set(h.sends.map((s) => s.key)).size).toBe(h.sends.length);
+
       // stalled means silent
       const before = h.sends.length;
       await env.sleep('10 days');

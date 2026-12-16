@@ -14,6 +14,7 @@ x-app: &app
     CLOCK_WARP_ENABLED: ${CLOCK_WARP_ENABLED:-true}
     RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-dev-razorpay-secret}
     PROVIDER_WEBHOOK_SECRET: ${PROVIDER_WEBHOOK_SECRET:-dev-provider-secret}
+    MENTOR_WEBHOOK_SECRET: ${MENTOR_WEBHOOK_SECRET:-dev-mentor-secret}
 
 services:
   postgres:

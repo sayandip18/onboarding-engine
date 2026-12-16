@@ -90,6 +90,23 @@ export function createActivities(pool: pg.Pool, opts: ActivityOptions = {}) {
       return planDelivery(pool, input.studentId, input.recipient, input.croTarget);
     },
 
+    /** What the daily-log rule looks at. Dates are IST; events after `today` (the clock was turned back) are ignored. */
+    async loadEngagement(input: { studentId: number; today: string }): Promise<{ paused: boolean; lastLogDate: string | null; lastLoginDate: string | null }> {
+      const { rows } = await pool.query(
+        `SELECT s.paused,
+                max(e.day) FILTER (WHERE e.type = 'daily_log')::text AS "lastLogDate",
+                max(e.day) FILTER (WHERE e.type = 'login')::text AS "lastLoginDate"
+           FROM students s
+           LEFT JOIN LATERAL (
+             SELECT type, (occurred_at AT TIME ZONE 'Asia/Kolkata')::date AS day
+               FROM engagement_events WHERE student_id = s.id AND type IN ('daily_log','login')) e ON e.day <= $2::date
+          WHERE s.id = $1 GROUP BY s.id`,
+        [input.studentId, input.today],
+      );
+      if (!rows[0]) throw ApplicationFailure.nonRetryable(`student ${input.studentId} not found`, 'StudentNotFound');
+      return rows[0];
+    },
+
     async raiseAttention(input: RaiseAttentionInput): Promise<void> {
       await raiseAttention(pool, input);
     },

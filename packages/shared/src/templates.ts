@@ -96,4 +96,19 @@ export const DEFAULT_TEMPLATES: TemplateDef[] = [
     sms: 'ESCALATION: {{studentFirstName}} ({{stageLabel}}) has not progressed after {{reminderNumber}} reminders. Assigned CRO: {{assignedCroName}}. Delivery: {{contextSummary}}',
     email: 'Hi {{croName}},\n\n{{studentFirstName}} has not progressed past {{stageLabel}} after {{reminderNumber}} reminders.\nAssigned CRO: {{assignedCroName}}\nDelivery: {{contextSummary}}\n\nParent reminders now drop to once a day.\n',
   }),
+  ...def('daily-log-nudge', 'student', {
+    subject: 'Log today\'s study',
+    sms: 'Hi {{studentFirstName}}, you have not logged your study today. It takes a few seconds: open the Alcovia app and tap Log study.',
+    email: 'Hi {{studentFirstName}},\n\nYou have not logged your study today. It takes a few seconds: open the Alcovia app and tap Log study.\n',
+  }),
+  ...def('daily-log-parent', 'parent', {
+    subject: '{{studentFirstName}} did not log any study yesterday',
+    sms: 'Hi {{parentName}}, {{studentFirstName}} did not log any study yesterday (missed: {{missedDaysText}}). A quick reminder from you can help.',
+    email: 'Hi {{parentName}},\n\n{{studentFirstName}} did not log any study yesterday (missed: {{missedDaysText}}). A quick reminder from you can help.\n',
+  }),
+  ...def('cro-missed-logs', 'cro', {
+    subject: 'Action needed: {{studentFirstName}} has stopped logging study',
+    sms: 'ACTION: {{studentFirstName}} has missed the daily log {{missedDaysText}}. Last log: {{lastLog}}. Last login: {{lastLogin}}. Automatic nudges are paused until the next log. Messages: {{contextSummary}}',
+    email: 'Hi {{croName}},\n\n{{studentFirstName}} has missed the daily study log {{missedDaysText}}.\nLast log: {{lastLog}}\nLast login: {{lastLogin}}\nMessages to the family: {{contextSummary}}\n\nPlease call {{parentName}}. Automatic nudges are paused until the next log.\n',
+  }),
 ];

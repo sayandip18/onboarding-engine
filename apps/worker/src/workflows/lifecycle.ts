@@ -1,5 +1,6 @@
 import {
-  condition, defineQuery, defineSignal, log, ParentClosePolicy, proxyActivities, setHandler, startChild, WorkflowIdReusePolicy,
+  condition, continueAsNew, defineQuery, defineSignal, log, ParentClosePolicy, proxyActivities, setHandler, startChild, workflowInfo,
+  WorkflowIdReusePolicy,
 } from '@temporalio/workflow';
 import {
   monitorWorkflowIdForStudent,
@@ -39,26 +40,46 @@ const getStage = defineQuery<StageSnapshot>(QUERIES.getStage);
 
 type QueueItem = LifecycleEvent | 'pause' | 'resume' | 'resend';
 
+/** Continue as new beyond this many events, so a restarted worker never has long histories to replay. */
+const MAX_HISTORY_EVENTS = 150;
+
+/** Everything the workflow remembers; carried across continueAsNew. */
+interface LifecycleState {
+  stage: Stage | null;
+  /** The waiting/working stage underneath `escalated` / `stalled`, which events are applied against. */
+  baseStage: Stage | null;
+  paused: boolean;
+  resendPending: boolean;
+  clockOffsetMs: number;
+  clockEpoch: number;
+  resendCount: number;
+  phase: Phase | null;
+  cycle: ReminderCycle;
+  /** Message round; part of every outbox key, so it must never restart. */
+  seq: number;
+  apkDownloaded: boolean;
+  nextAction: NextAction | null;
+}
+
 /**
  * Per-student state machine (DESIGN s3). Owns the stages and all waiting: durable timers, the reminder loop,
  * pause/resume and escalation. It does no I/O itself; sends, config and DB writes are activities.
  * Signals only enqueue; a single loop applies them in order, so there are no races between handlers.
  */
-export async function LifecycleWorkflow(input: LifecycleInput): Promise<void> {
-  const state = {
-    stage: null as Stage | null,
-    /** The waiting/working stage underneath `escalated` / `stalled`, which events are applied against. */
-    baseStage: null as Stage | null,
+export async function LifecycleWorkflow(input: LifecycleInput & { state?: LifecycleState }): Promise<void> {
+  const state: LifecycleState = input.state ?? {
+    stage: null,
+    baseStage: null,
     paused: false,
     resendPending: false,
     clockOffsetMs: input.clockOffsetMs,
     clockEpoch: 0,
     resendCount: 0,
-    phase: null as Phase | null,
-    cycle: newCycle() as ReminderCycle,
+    phase: null,
+    cycle: newCycle(),
     seq: 0,
     apkDownloaded: false,
-    nextAction: null as NextAction | null,
+    nextAction: null,
   };
   const queue: QueueItem[] = [];
 
@@ -242,9 +263,17 @@ export async function LifecycleWorkflow(input: LifecycleInput): Promise<void> {
     }
   }
 
-  await enter('triggered', 'onboarding started');
-  await enter('awaiting_form', 'onboarding form requested');
-  startPhase();
+  if (!input.state) {
+    await enter('triggered', 'onboarding started');
+    await enter('awaiting_form', 'onboarding form requested');
+    startPhase();
+  }
+
+  // Never true during replay, so runs started before this existed replay as they were and roll over once live.
+  // That is deterministic because continueAsNew ends the run: whenever this is true, call rollOver() with no other
+  // workflow command in between.
+  const shouldRollOver = () => !workflowInfo().unsafe.isReplaying && workflowInfo().historyLength > MAX_HISTORY_EVENTS;
+  const rollOver = () => continueAsNew<typeof LifecycleWorkflow>({ ...input, state });
 
   for (;;) {
     // Config (and the clock offset, which the database owns) is reloaded every iteration, so edits apply
@@ -257,11 +286,14 @@ export async function LifecycleWorkflow(input: LifecycleInput): Promise<void> {
       await handle(queue.shift()!);
       continue;
     }
+    // Only with an empty queue: every signal received so far is already part of `state`.
+    if (shouldRollOver()) await rollOver();
 
     const canAct = state.phase !== null && !state.paused && state.stage !== 'stalled';
     state.nextAction = canAct ? planNextAction(state.cycle, config, nowMs()) : null;
     if (!state.nextAction) {
-      await condition(() => queue.length > 0);
+      await condition(() => queue.length > 0 || shouldRollOver());
+      if (queue.length === 0) await rollOver();
       continue;
     }
     const planned = state.nextAction;

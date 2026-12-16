@@ -24,6 +24,10 @@
       "types": "./dist/time.d.ts",
       "default": "./dist/time.js"
     },
+    "./engagement": {
+      "types": "./dist/engagement.d.ts",
+      "default": "./dist/engagement.js"
+    },
     "./reminders": {
       "types": "./dist/reminders.d.ts",
       "default": "./dist/reminders.js"

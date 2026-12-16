@@ -41,7 +41,7 @@ async function until<T>(fn: () => Promise<T>, ok: (v: T) => boolean, ms = 30000)
   }
 }
 const sentOf = (rows: Row[], template: string, channel: string, recipient = 'parent') =>
-  rows.filter((r) => r.template === template && r.channel === channel && r.recipient === recipient && r.status !== 'queued');
+  rows.filter((r) => r.template === template && r.channel === channel && r.recipient === recipient && r.virtual_sent_at !== null);
 const istLabel = (iso: string) => `${istDate(Date.parse(iso))} ${istClock(Date.parse(iso))}`;
 
 describe.skipIf(!process.env.INTEGRATION)('virtual clock, quiet hours and reminders (live stack)', { timeout: 120_000 }, () => {

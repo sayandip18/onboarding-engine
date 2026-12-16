@@ -88,7 +88,7 @@ export default function FakeApp() {
       )}
       {app?.loggedIn && (
         <>
-          <p>Hi {app.studentFirstName}, a few questions so we can set things up for you.</p>
+          <p>Hi {app.studentFirstName}, welcome to Alcovia.</p>
           <StudentIntake key={app.deviceToken} deviceToken={app.deviceToken} />
         </>
       )}
@@ -134,7 +134,41 @@ function StudentIntake({ deviceToken }: { deviceToken: string }) {
       {error && <p className="err" role="alert">{error}</p>}
       {!view && (error ? <button className="btn" onClick={() => setAttempt((a) => a + 1)}>Try again</button> : <p className="muted">Loading...</p>)}
       {view && view.removedAnswers > 0 && <p className="muted" role="status">We cleared some later answers that no longer apply.</p>}
+      {view && !view.question && <StudyLog deviceToken={deviceToken} />}
       {view && <Intake view={view} busy={busy} onAnswer={answer} />}
     </>
+  )
+}
+
+/** Daily study log. Polls because the admin can move the virtual clock to another day while this page is open. */
+function StudyLog({ deviceToken }: { deviceToken: string }) {
+  const [logged, setLogged] = useState<boolean | null>(null)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    const load = () =>
+      publicApi<{ loggedToday: boolean }>('/app/study-log', { bearer: deviceToken }).then(
+        (r) => { if (!cancelled) { setLogged(r.loggedToday); setError('') } },
+        (e: PublicApiError) => { if (!cancelled) setError(e.message) },
+      )
+    void load()
+    const t = setInterval(() => void load(), 5000)
+    return () => { cancelled = true; clearInterval(t) }
+  }, [deviceToken])
+
+  const log = () =>
+    publicApi<{ loggedToday: boolean }>('/app/study-log', { method: 'POST', bearer: deviceToken }).then(
+      (r) => { setLogged(r.loggedToday); setError('') },
+      (e: PublicApiError) => setError(e.message),
+    )
+
+  return (
+    <section className="content-block">
+      <b>Today's study</b>
+      {logged === true && <p role="status">Logged for today. Well done!</p>}
+      {logged === false && <p><button className="btn" onClick={() => void log()}>Log study</button></p>}
+      {error && <p className="err" role="alert">{error}</p>}
+    </section>
   )
 }

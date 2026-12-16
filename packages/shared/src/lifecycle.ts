@@ -18,6 +18,25 @@ export interface EngagementMonitorInput {
   studentId: number;
   /** Virtual time (ISO) the student became Active. */
   activeSince: string;
+  /** Carried across continueAsNew. */
+  state?: MonitorState;
+}
+
+export interface MonitorState {
+  /** First IST date that counts towards a missed streak. */
+  sinceDate: string;
+  /** Virtual time up to which checks have been handled. */
+  lastCheckMs: number;
+  /** The streak (by its first missed day) already handed to the CRO. */
+  escalatedStreakStart: string | null;
+}
+
+export interface MonitorSnapshot {
+  studentId: number;
+  sinceDate: string;
+  /** Whether a streak has been handed to the CRO (the latest one; it may have ended since). */
+  escalated: boolean;
+  nextCheckAt: string | null;
 }
 
 export interface LifecycleInput {

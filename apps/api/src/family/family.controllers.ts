@@ -7,6 +7,7 @@ import type { ApiEnv } from '../env.js';
 import { ENV } from '../infra/infra.module.js';
 import { FamilyService } from './family.service.js';
 import { IntakeService } from './intake.service.js';
+import { StudyService } from './study.service.js';
 
 const RegisterBody = z.object({ installToken: z.string(), deviceId: z.string().min(8).max(100) });
 const AnswerBody = z.object({ questionId: z.string().max(100), value: z.union([z.string(), z.array(z.string()).max(100)]) });
@@ -95,5 +96,23 @@ export class IntakeController {
     const parsed = AnswerBody.safeParse(body);
     if (!parsed.success) throw new BadRequestException(parsed.error.issues);
     return this.intake.answer(bearer(authorization), parsed.data.questionId, parsed.data.value);
+  }
+}
+
+/** The Log study button. */
+@Controller('app/study-log')
+export class StudyController {
+  constructor(@Inject(StudyService) private readonly study: StudyService) {}
+
+  @Get()
+  @Header('Cache-Control', 'no-store')
+  today(@Headers('authorization') authorization?: string) {
+    return this.study.today(bearer(authorization));
+  }
+
+  @Post()
+  @HttpCode(200)
+  log(@Headers('authorization') authorization?: string) {
+    return this.study.log(bearer(authorization));
   }
 }
