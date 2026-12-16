@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { TestWorkflowEnvironment } from '@temporalio/testing';
-import { Worker } from '@temporalio/worker';
+import { Worker, type WorkerOptions } from '@temporalio/worker';
 import { WorkflowIdReusePolicy, type WorkflowHandle } from '@temporalio/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -33,12 +33,23 @@ interface Harness {
   config: EngineConfig;
 }
 
+const newHarness = (): Harness => ({
+  stages: [], paused: [], sends: [], attention: [], handles: [], clock: { offsetMs: 0 }, config: DEFAULT_CONFIG,
+  queue: `q-${Math.random().toString(36).slice(2)}`,
+});
+
 /** Runs fn with a worker whose activities are in-memory fakes that record calls. */
-async function withWorker<T>(fn: (h: Harness) => Promise<T>, config: EngineConfig = DEFAULT_CONFIG) {
-  const h: Harness = {
-    stages: [], paused: [], sends: [], attention: [], handles: [], clock: { offsetMs: 0 }, config,
-    queue: `q-${Math.random().toString(36).slice(2)}`,
-  };
+async function withWorker<T>(fn: (h: Harness) => Promise<T>) {
+  const h = newHarness();
+  try {
+    return await runWorker(h, () => fn(h));
+  } finally {
+    // A dead worker's workflows would otherwise keep firing timers and stall time skipping for later tests.
+    await Promise.allSettled(h.handles.map((x) => x.terminate('test finished')));
+  }
+}
+
+async function runWorker<T>(h: Harness, fn: () => Promise<T>, options: Partial<WorkerOptions> = {}): Promise<T> {
   const chains: Record<RecipientRole, DeliveryPlan['chains']> = {
     parent: [['whatsapp', 'sms'], ['email']],
     student: [['whatsapp']],
@@ -57,13 +68,8 @@ async function withWorker<T>(fn: (h: Harness) => Promise<T>, config: EngineConfi
     sendNotification: async (req: SendRequest) => (h.sends.push(req), { notificationId: h.sends.length, outcome: 'sent' as const }),
     recordChainFailure: async (_f: ChainFailure) => undefined,
   } as unknown as Activities;
-  const worker = await Worker.create({ connection: env.nativeConnection, taskQueue: h.queue, workflowsPath, activities });
-  try {
-    return await worker.runUntil(fn(h));
-  } finally {
-    // A dead worker's workflows would otherwise keep firing timers and stall time skipping for later tests.
-    await Promise.allSettled(h.handles.map((x) => x.terminate('test finished')));
-  }
+  const worker = await Worker.create({ connection: env.nativeConnection, taskQueue: h.queue, workflowsPath, activities, ...options });
+  return worker.runUntil(fn);
 }
 
 /** Starts a student's workflow with the virtual clock set to `virtualStartMs`. */
@@ -143,6 +149,38 @@ describe('LifecycleWorkflow: stages', () => {
       await env.sleep(1000);
       expect(Date.parse(h.stages.at(-1)!.enteredAt) - (await env.currentTimeMs())).toBeLessThan(60_000);
     });
+  });
+});
+
+describe('LifecycleWorkflow: worker restarts', () => {
+  it('a new worker resumes mid-wait, applies what happened meanwhile, and repeats nothing', async () => {
+    const h = newHarness();
+    // No sticky cache: the test server would keep offering the next task to the worker that is gone.
+    const uncached = { maxCachedWorkflows: 0 };
+    try {
+      const w = await runWorker(h, async () => {
+        const started = await start(h, 30, D15_1000);
+        await env.sleep('5 hours'); // link at 10:00, reminder at 14:00, waiting for 18:00
+        return started;
+      }, uncached);
+      const before = h.sends.map((s) => s.key);
+      expect(parentRounds(h).map(([k]) => k)).toEqual(['parent-link', 'form-reminder']);
+
+      await w.signal(SIGNALS.formSubmitted); // the parent submits while no worker is running
+      await runWorker(h, async () => {
+        await env.sleep('1 minute');
+        expect((await snapshot(w)).stage).toBe('awaiting_install');
+      }, uncached);
+      expect(names(h.stages)).toEqual(['triggered', 'awaiting_form', 'awaiting_install']);
+      expect(parentRounds(h).map(([k]) => k)).toEqual(['parent-link', 'form-reminder', 'apk-link']);
+      expect(h.sends.slice(0, before.length).map((s) => s.key)).toEqual(before);
+      expect(new Set(h.sends.map((s) => s.key)).size).toBe(h.sends.length);
+
+      // and the recorded history replays against today's code without a determinism error
+      await Worker.runReplayHistory({ workflowsPath }, await w.fetchHistory());
+    } finally {
+      await Promise.allSettled(h.handles.map((x) => x.terminate('test finished')));
+    }
   });
 });
 

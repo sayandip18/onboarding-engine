@@ -1,159 +1,39 @@
-# Turborepo starter
+# Zero-Touch Onboarding Engine
 
-This Turborepo starter is maintained by the Turborepo core team.
+Takes a student from paid (or trial granted) to onboarded and studying, with nobody chasing anybody. One Temporal workflow per student owns the waiting, reminders and escalation; Postgres holds the outbox and everything the admin shows.
 
-## Using this example
+## Run it
 
-Run the following command:
-
-```sh
-npx create-turbo@latest
-```
-
-## What's inside?
-
-This Turborepo includes the following packages/apps:
-
-### Apps and Packages
-
-- `docs`: a [Next.js](https://nextjs.org/) app
-- `web`: another [Next.js](https://nextjs.org/) app
-- `@repo/ui`: a stub React component library shared by both `web` and `docs` applications
-- `@repo/eslint-config`: `eslint` configurations (includes `@next/eslint-plugin-next` and `eslint-config-prettier`)
-- `@repo/typescript-config`: `tsconfig.json`s used throughout the monorepo
-
-Each package/app is 100% [TypeScript](https://www.typescriptlang.org/).
-
-### Utilities
-
-This Turborepo has some additional tools already setup for you:
-
-- [TypeScript](https://www.typescriptlang.org/) for static type checking
-- [ESLint](https://eslint.org/) for code linting
-- [Prettier](https://prettier.io) for code formatting
-
-### Build
-
-To build all apps and packages, run the following command:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended):
+You need Docker, and Node 24 for the commands (22 also works). Without Node, run `docker compose -f infra/docker-compose.yml up -d --build` and click **Reset demo**.
 
 ```sh
-cd my-turborepo
-turbo build
+npm run demo        # build, start and reset to three seed students (a few minutes the first time)
+npm run demo:reset  # back to a clean demo at any point
 ```
 
-Without global `turbo`, use your package manager:
+Open http://localhost:5173 and enter the admin token `dev-admin-token`. Start a student with **Simulate payment**, then move time with the clock at the top. Links in messages are clickable: the parent form and the student app open from there. Temporal UI: http://localhost:8233.
 
-```sh
-cd my-turborepo
-npx turbo build
-npm exec turbo build
-npm exec turbo build
-```
+Tests, after `npm install`: `npm test` (unit and workflow tests, no Docker needed) and `npm run test:live` (against the running stack; ends with a demo reset).
 
-You can build a specific package by using a [filter](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters):
+## Where things are
 
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed:
+| | |
+|---|---|
+| `apps/worker` | Workflows (`LifecycleWorkflow`, `EngagementMonitor`) and the notification engine |
+| `apps/api` | Webhooks, parent form, student app and admin endpoints (NestJS) |
+| `apps/web` | Admin, parent form and app simulator (React) |
+| `packages/shared` | Pure logic: quiet hours, reminder ladder, question engine, config |
+| `DESIGN.md` | Decisions and reasoning |
 
-```sh
-turbo build --filter=docs
-```
+## Assumptions
 
-Without global `turbo`:
+- Quiet hours (08:00-20:00 IST) apply to every message, including the first link.
+- The payment carries the student id in `notes.student_id`. Student phone is optional.
+- One guardian and one CRO per student. One shared admin token.
 
-```sh
-npx turbo build --filter=docs
-npm exec turbo build --filter=docs
-npm exec turbo build --filter=docs
-```
+## Known limitations
 
-### Develop
-
-To develop all apps and packages, run the following command:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended):
-
-```sh
-cd my-turborepo
-turbo dev
-```
-
-Without global `turbo`, use your package manager:
-
-```sh
-cd my-turborepo
-npx turbo dev
-npm exec turbo dev
-npm exec turbo dev
-```
-
-You can develop a specific package by using a [filter](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters):
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed:
-
-```sh
-turbo dev --filter=web
-```
-
-Without global `turbo`:
-
-```sh
-npx turbo dev --filter=web
-npm exec turbo dev --filter=web
-npm exec turbo dev --filter=web
-```
-
-### Remote Caching
-
-> [!TIP]
-> Vercel Remote Cache is free for all plans. Get started today at [vercel.com](https://vercel.com/signup?utm_source=remote-cache-sdk&utm_campaign=free_remote_cache).
-
-Turborepo can use a technique known as [Remote Caching](https://turborepo.dev/docs/core-concepts/remote-caching) to share cache artifacts across machines, enabling you to share build caches with your team and CI/CD pipelines.
-
-By default, Turborepo will cache locally. To enable Remote Caching you will need an account with Vercel. If you don't have an account you can [create one](https://vercel.com/signup?utm_source=turborepo-examples), then enter the following commands:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended):
-
-```sh
-cd my-turborepo
-turbo login
-```
-
-Without global `turbo`, use your package manager:
-
-```sh
-cd my-turborepo
-npx turbo login
-npm exec turbo login
-npm exec turbo login
-```
-
-This will authenticate the Turborepo CLI with your [Vercel account](https://vercel.com/docs/concepts/personal-accounts/overview).
-
-Next, you can link your Turborepo to your Remote Cache by running the following command from the root of your Turborepo:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed:
-
-```sh
-turbo link
-```
-
-Without global `turbo`:
-
-```sh
-npx turbo link
-npm exec turbo link
-npm exec turbo link
-```
-
-## Useful Links
-
-Learn more about the power of Turborepo:
-
-- [Tasks](https://turborepo.dev/docs/crafting-your-repository/running-tasks)
-- [Caching](https://turborepo.dev/docs/crafting-your-repository/caching)
-- [Remote Caching](https://turborepo.dev/docs/core-concepts/remote-caching)
-- [Filtering](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters)
-- [Configuration Options](https://turborepo.dev/docs/reference/configuration)
-- [CLI Usage](https://turborepo.dev/docs/reference/command-line-reference)
+- SMS, WhatsApp, email and Razorpay are mocked behind interfaces. If a real provider ignores idempotency keys, a crash between it accepting a message and us recording that could send one duplicate.
+- Opening the app link counts as a download, and chat link previews can trigger it. It only changes reminder wording and what the CRO sees.
+- Session events are recorded but send nothing yet. Message templates are edited in the database, not the admin.
+- The clock and demo controls must be off in production: `CLOCK_WARP_ENABLED=false`. Change every secret in `.env.example` too.

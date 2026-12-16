@@ -8,7 +8,10 @@
     "lint": "turbo run lint",
     "format": "prettier --write \"**/*.{ts,tsx,md}\"",
     "check-types": "turbo run check-types",
-    "db:setup": "npm run setup -w @onboarding/db"
+    "db:setup": "npm run setup -w @onboarding/db",
+    "test:live": "node scripts/test-live.mjs",
+    "demo": "node scripts/demo.mjs --start",
+    "demo:reset": "node scripts/demo.mjs"
   },
   "devDependencies": {
     "ajv": "^8.20.0",
@@ -24,7 +27,8 @@
   "devEngines": {
     "packageManager": {
       "name": "npm",
-      "version": "10.9.7"
+      "version": "10.9.7",
+      "onFail": "warn"
     }
   },
   "workspaces": [
