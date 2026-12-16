@@ -5,9 +5,12 @@ export const setToken = (t: string): void => localStorage.setItem(KEY, t);
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** The parsed error body. */
+  data: unknown;
+  constructor(status: number, message: string, data: unknown = null) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -21,7 +24,7 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   const data: unknown = text ? JSON.parse(text) : null;
   if (!res.ok) {
     const msg = (data as { message?: unknown } | null)?.message;
-    throw new ApiError(res.status, typeof msg === 'string' ? msg : JSON.stringify(msg ?? res.statusText));
+    throw new ApiError(res.status, typeof msg === 'string' ? msg : JSON.stringify(msg ?? res.statusText), data);
   }
   return data as T;
 }

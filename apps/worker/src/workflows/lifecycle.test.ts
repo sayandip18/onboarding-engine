@@ -8,7 +8,7 @@ import {
   type ChainFailure, type DeliveryPlan, type EngineConfig, type RecipientRole, type SendRequest,
 } from '@onboarding/shared';
 import {
-  LIFECYCLE_WORKFLOW_TYPE, QUERIES, SIGNALS, workflowIdForStudent, type LifecycleInput, type StageSnapshot,
+  LIFECYCLE_WORKFLOW_TYPE, monitorWorkflowIdForStudent, QUERIES, SIGNALS, workflowIdForStudent, type LifecycleInput, type StageSnapshot,
 } from '@onboarding/shared/lifecycle';
 import type { Activities, RecordStageInput } from '../activities/index.js';
 
@@ -102,6 +102,10 @@ describe('LifecycleWorkflow: stages', () => {
       await env.sleep(1000);
       expect(names(h.stages)).toEqual(['triggered', 'awaiting_form', 'awaiting_install', 'awaiting_first_login', 'adaptive_intake', 'active']);
       expect((await snapshot(w)).stage).toBe('active');
+      const monitor = env.client.workflow.getHandle(monitorWorkflowIdForStudent(1));
+      h.handles.push(monitor);
+      expect((await monitor.describe()).status.name).toBe('RUNNING');
+      expect(await monitor.query('getMonitor')).toMatchObject({ studentId: 1 });
     });
   });
 

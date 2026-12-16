@@ -6,8 +6,12 @@ import { z } from 'zod';
 import type { ApiEnv } from '../env.js';
 import { ENV } from '../infra/infra.module.js';
 import { FamilyService } from './family.service.js';
+import { IntakeService } from './intake.service.js';
 
 const RegisterBody = z.object({ installToken: z.string(), deviceId: z.string().min(8).max(100) });
+const AnswerBody = z.object({ questionId: z.string().max(100), value: z.union([z.string(), z.array(z.string()).max(100)]) });
+
+const bearer = (authorization?: string) => authorization?.replace(/^Bearer\s+/i, '');
 
 /** Parent form. Public: the token is the only credential, and every route is rate limited by IP. */
 @Controller('public/forms')
@@ -70,6 +74,26 @@ export class StudentAppController {
   @Post('login')
   @HttpCode(200)
   login(@Headers('authorization') authorization?: string) {
-    return this.family.login(authorization?.replace(/^Bearer\s+/i, ''));
+    return this.family.login(bearer(authorization));
+  }
+}
+
+/** The adaptive questions. Needs a logged-in device, so no IP limit: a whole class may share one connection. */
+@Controller('app/intake')
+export class IntakeController {
+  constructor(@Inject(IntakeService) private readonly intake: IntakeService) {}
+
+  @Get()
+  @Header('Cache-Control', 'no-store')
+  open(@Headers('authorization') authorization?: string) {
+    return this.intake.open(bearer(authorization));
+  }
+
+  @Post('answers')
+  @HttpCode(200)
+  answer(@Body() body: unknown, @Headers('authorization') authorization?: string) {
+    const parsed = AnswerBody.safeParse(body);
+    if (!parsed.success) throw new BadRequestException(parsed.error.issues);
+    return this.intake.answer(bearer(authorization), parsed.data.questionId, parsed.data.value);
   }
 }

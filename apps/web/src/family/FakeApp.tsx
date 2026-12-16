@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { publicApi, PublicApiError } from './api.ts'
+import Intake, { type AnswerValue, type IntakeView } from './Intake.tsx'
 import { LinkExpired, Shell } from './Shell.tsx'
 
 const STORE = 'fake-app'
@@ -87,12 +88,53 @@ export default function FakeApp() {
       )}
       {app?.loggedIn && (
         <>
-          <h1>Welcome, {app.studentFirstName}</h1>
-          <p>You are logged in.</p>
+          <p>Hi {app.studentFirstName}, a few questions so we can set things up for you.</p>
+          <StudentIntake key={app.deviceToken} deviceToken={app.deviceToken} />
         </>
       )}
       {error && <p className="err" role="alert">{error.message}</p>}
       {app && <p><button className="btn ghost" onClick={() => save(null)}>Uninstall</button></p>}
     </Shell>
+  )
+}
+
+type Result = IntakeView & { removedAnswers: number }
+
+function StudentIntake({ deviceToken }: { deviceToken: string }) {
+  const [view, setView] = useState<Result | null>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    let cancelled = false
+    publicApi<Result>('/app/intake', { bearer: deviceToken }).then(
+      (v) => { if (!cancelled) { setView(v); setError('') } },
+      (e: PublicApiError) => { if (!cancelled) setError(e.message) },
+    )
+    return () => { cancelled = true }
+  }, [deviceToken, attempt])
+
+  const answer = async (questionId: string, value: AnswerValue) => {
+    setBusy(true)
+    setError('')
+    try {
+      setView(await publicApi<Result>('/app/intake/answers', { method: 'POST', bearer: deviceToken, body: { questionId, value } }))
+      return true
+    } catch (e) {
+      setError((e as PublicApiError).message)
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      {error && <p className="err" role="alert">{error}</p>}
+      {!view && (error ? <button className="btn" onClick={() => setAttempt((a) => a + 1)}>Try again</button> : <p className="muted">Loading...</p>)}
+      {view && view.removedAnswers > 0 && <p className="muted" role="status">We cleared some later answers that no longer apply.</p>}
+      {view && <Intake view={view} busy={busy} onAnswer={answer} />}
+    </>
   )
 }

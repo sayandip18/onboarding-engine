@@ -53,11 +53,10 @@ describe('validateQuestionSet', () => {
     const s = clone();
     s.nodes.push({ id: 'orphan', text: 'Never', type: 'single', priority: 1, requires: ['tag_nobody_asserts'], options: [{ id: 'a', label: 'A' }] });
     s.contentBlocks!.push({ id: 'dead', title: 'D', body: 'B', requires: ['tag_nobody_asserts'] });
-    // anything_else is a text node, which could emit any tag, so remove it to make the check strict
-    s.nodes = s.nodes.filter((n) => n.id !== 'anything_else');
-    s.nodes.find((n) => n.id === 'study_slots')!.defaultNext = undefined;
+    // a text question can only unlock tags from the closed enum
+    s.nodes.push({ id: 'support', text: 'Where?', type: 'text', priority: 1, requires: ['needs_more_support'] });
     const issues = validateQuestionSet(s);
-    expect(issues.map((i) => i.code)).toEqual(expect.arrayContaining(['unreachable', 'dead_content_block']));
+    expect(issues.map((i) => i.code)).toEqual(['unreachable', 'dead_content_block']);
     expect(issues.find((i) => i.code === 'unreachable')?.nodeId).toBe('orphan');
   });
 

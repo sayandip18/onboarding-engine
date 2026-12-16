@@ -1,5 +1,8 @@
-import { condition, defineQuery, defineSignal, log, proxyActivities, setHandler } from '@temporalio/workflow';
 import {
+  condition, defineQuery, defineSignal, log, ParentClosePolicy, proxyActivities, setHandler, startChild, WorkflowIdReusePolicy,
+} from '@temporalio/workflow';
+import {
+  monitorWorkflowIdForStudent,
   nextStage,
   QUERIES,
   SIGNALS,
@@ -14,6 +17,7 @@ import { newCycle, phaseOf, PHASE_MESSAGES, planNextAction, reminderPlan, STAGE_
 import type { Stage } from '@onboarding/shared';
 import type { MessageSpec, TemplateVars } from '@onboarding/shared/notify';
 import type { Activities } from '../activities/index.js';
+import { EngagementMonitor } from './engagement.js';
 import { deliverMessage } from './notify.js';
 
 const { recordStage, setPaused, loadConfig, raiseAttention } = proxyActivities<Activities>({
@@ -222,6 +226,14 @@ export async function LifecycleWorkflow(input: LifecycleInput): Promise<void> {
     const previousPhase = state.phase;
     const wasEscalated = state.cycle.escalated;
     await enter(next, item);
+    if (next === 'active') {
+      await startChild(EngagementMonitor, {
+        workflowId: monitorWorkflowIdForStudent(input.studentId),
+        workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+        parentClosePolicy: ParentClosePolicy.ABANDON,
+        args: [{ studentId: input.studentId, activeSince: iso(nowMs()) }],
+      });
+    }
     // Moving to a new phase, or the family responding after escalation, starts a fresh ladder.
     if (phaseOf(next) !== previousPhase) startPhase();
     else if (wasEscalated) {

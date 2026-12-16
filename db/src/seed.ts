@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { z } from 'zod';
-import { DEFAULT_CONFIG, DEFAULT_TEMPLATES } from '@onboarding/shared';
+import { assertValidQuestionSet, DEFAULT_CONFIG, DEFAULT_QUESTION_SET, DEFAULT_TEMPLATES } from '@onboarding/shared';
 import { baseEnvShape, createLogger, parseEnv } from '@onboarding/shared/node';
 import { createPool } from './db.js';
 
@@ -50,6 +50,11 @@ export async function seed(pool: Pool, log = createLogger('seed')): Promise<void
     if (rows[0].n === 0) {
       await client.query(`INSERT INTO config_versions (config, created_by) VALUES ($1, 'seed')`, [JSON.stringify(DEFAULT_CONFIG)]);
     }
+    await client.query(
+      `INSERT INTO question_sets (version, status, json, published_at)
+       SELECT 1, 'published', $1, now() WHERE NOT EXISTS (SELECT 1 FROM question_sets)`,
+      [JSON.stringify(assertValidQuestionSet(DEFAULT_QUESTION_SET))],
+    );
     // Templates: insert missing ones only, so edits made in the admin are never overwritten.
     for (const t of DEFAULT_TEMPLATES) {
       await client.query(

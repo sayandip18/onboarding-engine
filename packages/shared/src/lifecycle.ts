@@ -9,6 +9,17 @@ export function workflowIdForStudent(studentId: number): string {
   return `student-${studentId}`;
 }
 
+/** Child workflow that watches an Active student (DESIGN s4.9). */
+export function monitorWorkflowIdForStudent(studentId: number): string {
+  return `student-${studentId}-monitor`;
+}
+
+export interface EngagementMonitorInput {
+  studentId: number;
+  /** Virtual time (ISO) the student became Active. */
+  activeSince: string;
+}
+
 export interface LifecycleInput {
   studentId: number;
   source: TriggerSource;
@@ -63,7 +74,7 @@ export interface StageSnapshot {
 }
 
 /** Events reported by the parent form and the app; recorded in lifecycle_events and signalled once each. */
-export type FamilyEvent = 'formSubmitted' | 'apkDownloaded' | 'appInstalled' | 'firstLogin';
+export type FamilyEvent = 'formSubmitted' | 'apkDownloaded' | 'appInstalled' | 'firstLogin' | 'intakeCompleted';
 
 /** Events that move a student forward. pause/resume/resend/clock are handled separately. */
 export const LIFECYCLE_EVENTS = ['formSubmitted', 'appInstalled', 'firstLogin', 'intakeCompleted'] as const;

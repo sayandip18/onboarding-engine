@@ -3,6 +3,7 @@ import type { Client } from '@temporalio/client';
 import type pg from 'pg';
 import { SIGNALS, workflowIdForStudent, type FamilyEvent } from '@onboarding/shared/lifecycle';
 import { PG_POOL, TEMPORAL_CLIENT } from '../infra/infra.module.js';
+import { inTransaction } from '../infra/transaction.js';
 
 /**
  * Turns something the family did into exactly one workflow signal. Two steps, so nothing is lost or doubled:
@@ -34,20 +35,5 @@ export class FamilyEventsService {
       await this.client.workflow.getHandle(workflowIdForStudent(studentId)).signal(SIGNALS[event]);
       await db.query('UPDATE lifecycle_events SET signalled_at = now() WHERE student_id = $1 AND event = $2', [studentId, event]);
     });
-  }
-}
-
-export async function inTransaction<T>(pool: pg.Pool, fn: (db: pg.PoolClient) => Promise<T>): Promise<T> {
-  const db = await pool.connect();
-  try {
-    await db.query('BEGIN');
-    const result = await fn(db);
-    await db.query('COMMIT');
-    return result;
-  } catch (err) {
-    await db.query('ROLLBACK').catch(() => undefined);
-    throw err;
-  } finally {
-    db.release();
   }
 }

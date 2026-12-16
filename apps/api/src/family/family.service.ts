@@ -3,8 +3,9 @@ import type pg from 'pg';
 import { ParentFormSchema } from '@onboarding/shared';
 import { hashToken, isTokenShaped, newToken, type Logger } from '@onboarding/shared/node';
 import { LOGGER, PG_POOL } from '../infra/infra.module.js';
+import { inTransaction } from '../infra/transaction.js';
 import { OnboardingService } from '../onboarding/onboarding.service.js';
-import { FamilyEventsService, inTransaction } from './family-events.service.js';
+import { FamilyEventsService } from './family-events.service.js';
 
 type LinkPurpose = 'form' | 'apk' | 'install';
 

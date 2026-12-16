@@ -4,11 +4,12 @@ import Attention from './pages/Attention.tsx'
 import ClockControl from './ClockControl.tsx'
 import FailureInjection from './pages/FailureInjection.tsx'
 import Outbox from './pages/Outbox.tsx'
+import Questions from './pages/Questions.tsx'
 
-type Tab = 'outbox' | 'failures' | 'attention'
+type Tab = 'outbox' | 'failures' | 'attention' | 'questions'
 type ApiState = 'loading' | 'ok' | 'error'
 
-const TABS: [Tab, string][] = [['outbox', 'Outbox'], ['failures', 'Failure injection'], ['attention', 'Needs attention']]
+const TABS: [Tab, string][] = [['outbox', 'Outbox'], ['failures', 'Failure injection'], ['attention', 'Needs attention'], ['questions', 'Questions']]
 
 function App() {
   const [tab, setTab] = useState<Tab>('outbox')
@@ -45,6 +46,7 @@ function App() {
         {tab === 'outbox' && <Outbox />}
         {tab === 'failures' && <FailureInjection />}
         {tab === 'attention' && <Attention />}
+        {tab === 'questions' && <Questions />}
       </main>
     </>
   )

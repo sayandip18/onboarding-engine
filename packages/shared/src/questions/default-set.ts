@@ -100,4 +100,5 @@ export const DEFAULT_QUESTION_SET: QuestionSet = {
   ],
 };
 
+/** Closed enum: the only tags a free-text answer can ever assert (see interpretAnswer). */
 export const KNOWN_TEXT_TAGS = ['needs_more_support', 'wants_faster_pace', 'schedule_constraints'] as const;

@@ -1,3 +1,4 @@
+import { KNOWN_TEXT_TAGS } from './default-set.js';
 import { QuestionSetSchema, type QuestionSet } from './types.js';
 
 export interface ValidationIssue {
@@ -100,7 +101,8 @@ export function validateQuestionSet(input: unknown): ValidationIssue[] {
   // assert, repeat. A node whose requires can never be met (or only by itself) is unreachable.
   const assertable = new Set<string>();
   const reachable = new Set<string>();
-  const tagsOfNode = (n: QuestionSet['nodes'][number]) => (n.options ?? []).flatMap((o) => o.assertTags ?? []);
+  const tagsOfNode = (n: QuestionSet['nodes'][number]) =>
+    n.type === 'text' ? [...KNOWN_TEXT_TAGS] : (n.options ?? []).flatMap((o) => o.assertTags ?? []);
   let grew = true;
   while (grew) {
     grew = false;
@@ -111,17 +113,14 @@ export function validateQuestionSet(input: unknown): ValidationIssue[] {
       grew = true;
     }
   }
-  // Text nodes' tags come from interpretAnswer, which can emit any tag, so treat tags referenced by
-  // branches or requires elsewhere as assertable only if a text node is reachable.
-  const hasReachableText = set.nodes.some((n) => n.type === 'text' && reachable.has(n.id));
   for (const n of set.nodes) {
-    if (!reachable.has(n.id) && !hasReachableText) {
+    if (!reachable.has(n.id)) {
       add({ code: 'unreachable', nodeId: n.id, message: `${n.id}: requires [${(n.requires ?? []).join(', ')}] which no reachable answer can assert` });
     }
   }
   for (const b of set.contentBlocks ?? []) {
     const missing = (b.requires ?? []).find((t) => !assertable.has(t));
-    if (missing && !hasReachableText) {
+    if (missing) {
       add({ code: 'dead_content_block', message: `content block ${b.id}: requires "${missing}" which no answer can assert` });
     }
   }
